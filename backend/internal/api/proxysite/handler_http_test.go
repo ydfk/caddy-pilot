@@ -13,6 +13,8 @@ import (
 
 	"go-fiber-starter/internal/api/auth"
 	"go-fiber-starter/internal/model/base"
+	"go-fiber-starter/internal/model/certificate"
+	"go-fiber-starter/internal/model/dnsprovider"
 	model "go-fiber-starter/internal/model/proxysite"
 	userModel "go-fiber-starter/internal/model/user"
 	"go-fiber-starter/internal/service"
@@ -44,6 +46,39 @@ func TestCustomSiteSaveRunsCaddyValidation(t *testing.T) {
 	err := validateCustomSite(context.Background(), site)
 	if !called || err == nil || !strings.Contains(err.Error(), "模块配置无效") {
 		t.Fatalf("自定义站点保存应执行 Caddy 校验: called=%v err=%v", called, err)
+	}
+}
+
+func TestCloudflareSiteProvider(t *testing.T) {
+	app, token := setupProxySiteTestApp(t)
+	if err := db.DB.AutoMigrate(&dnsprovider.DNSProvider{}, &certificate.CertificateProfile{}); err != nil {
+		t.Fatal(err)
+	}
+	provider := dnsprovider.DNSProvider{Name: "测试", ProviderType: dnsprovider.Cloudflare, Enabled: true}
+	if err := db.DB.Create(&provider).Error; err != nil {
+		t.Fatal(err)
+	}
+	payload := validSitePayload("域名")
+	payload["acme_challenge_type"] = "dns"
+	payload["dns_provider"] = "cloudflare"
+	payload["dns_provider_id"] = provider.Id
+	response := proxySiteRequest(t, app, http.MethodPost, "/api/proxy-sites", payload, token)
+	site := decodeProxySiteResponse(t, response)
+	if response.StatusCode != http.StatusCreated || site.DNSProvider != provider.ProviderType || site.DNSProviderID == nil || *site.DNSProviderID != provider.Id {
+		t.Fatal("域名证书未绑定 Cloudflare 账号")
+	}
+	profile := certificate.CertificateProfile{Name: "泛域名", CertificateType: "wildcard", Subjects: `["*.example.com"]`, ChallengeType: "dns", DNSProviderID: &provider.Id, Enabled: true}
+	if err := db.DB.Create(&profile).Error; err != nil {
+		t.Fatal(err)
+	}
+	payload["certificate_type"] = "wildcard"
+	payload["certificate_profile_id"] = profile.Id
+	payload["dns_provider"] = "alidns"
+	delete(payload, "dns_provider_id")
+	response = proxySiteRequest(t, app, http.MethodPut, "/api/proxy-sites/"+site.ID.String(), payload, token)
+	updated := decodeProxySiteResponse(t, response)
+	if response.StatusCode != http.StatusOK || updated.DNSProvider != provider.ProviderType || updated.DNSProviderID != nil {
+		t.Fatal("通配符站点应从证书继承账号，不保留直接引用")
 	}
 }
 

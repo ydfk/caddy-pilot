@@ -28,7 +28,7 @@ All configuration changes are versioned. If a publish fails, your previous worki
 
 - **Proxy site management** — create, edit, clone, soft-delete, enable/disable reverse proxy sites
 - **Typed upstreams** — HTTP, HTTPS, h2c, and Unix Socket with type-specific settings
-- **Access & certificates** — reusable Basic Auth password vault plus single-domain or wildcard certificates with Aliyun DNS-01
+- **Access & certificates** — reusable Basic Auth password vault plus single-domain or wildcard certificates with Aliyun or Cloudflare DNS-01
 - **Password or Passkey login** — keep password recovery while registering multiple encrypted Passkey credentials
 - **Config preview & publish** — publish protected JSON while previewing and exporting a validated, read-only Caddyfile view
 - **Nginx migration** — import common server, upstream, proxy_pass, TLS listener, and HTTPS redirect patterns as reviewable disabled sites
@@ -36,13 +36,13 @@ All configuration changes are versioned. If a publish fails, your previous worki
 - **Dashboard** — at-a-glance status: site counts, Caddy health, last publish time
 - **Caddy workbench** — runtime health, validate/publish flow, config history, and Caddy updates in one place
 - **System identity** — global sidebar shows the CaddyPilot version embedded from the release tag
-- **Runtime observability** — inspect certificate issuance state and follow system, Caddy, or credential-safe DNS provider audit logs online
+- **Runtime observability** — inspect certificate issuance state and follow system, Caddy, or credential-safe Aliyun DNS audit logs online
 - **Self-protecting** — the management port (`:8080`) is never removed from generated configs, so the UI always stays reachable
 - **Single system** — Caddy + Go API + React ship together; users never install or start Caddy separately
 
 ### What it does NOT do
 
-MVP scope is intentionally narrow. CaddyPilot does **not** handle multi-node clusters, role-based access, editable Caddyfile import, DNS providers other than Aliyun, Layer 4 routing, automatic container discovery, advanced log analytics, or full Caddy config visualization.
+MVP scope is intentionally narrow. CaddyPilot does **not** handle multi-node clusters, role-based access, editable Caddyfile import, Layer 4 routing, automatic container discovery, advanced log analytics, or full Caddy config visualization.
 
 ---
 
@@ -262,7 +262,7 @@ Since Caddy config persistence is intentionally disabled, the system boots with 
 ## Roadmap
 
 - Merge `advanced_json` into generated configs via a controlled allowlist (currently saved but not applied)
-- Add DNS providers beyond Aliyun
+- Add DNS providers beyond Aliyun and Cloudflare
 - Auto-restore the last successful business config on restart
 
 ---

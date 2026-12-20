@@ -79,7 +79,7 @@ export default function ProxySiteFormPage() {
   async function save(formValues: SiteFormValues, publish: boolean) {
     setPending(true);
     try {
-      const payload = payloadFromForm(formValues, mode === "clone");
+      const payload = payloadFromForm(formValues, mode === "clone", dnsProviders, certificates);
       let saved: ProxySite;
       if (mode === "new") {
         saved = await createProxySite(payload);
@@ -145,7 +145,9 @@ export default function ProxySiteFormPage() {
     setPreviewing(true);
     setPreviewTab(tab);
     try {
-      const result = await previewProxySiteDraft(payloadFromForm(formValues, mode === "clone"));
+      const result = await previewProxySiteDraft(
+        payloadFromForm(formValues, mode === "clone", dnsProviders, certificates)
+      );
       setPreview(result);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "生成站点预览失败");

@@ -103,7 +103,7 @@ export function CaddySettingsDialog({ settings, trigger, onSave }: Props) {
                 required
               />
               <FieldDescription>
-                支持 version、os、arch、ext 占位符，目标文件必须包含阿里云 DNS 模块。
+                支持 version、os、arch、ext 占位符，目标文件必须包含阿里云和 Cloudflare DNS 模块。
               </FieldDescription>
             </Field>
             <Field>

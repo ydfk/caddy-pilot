@@ -14,6 +14,12 @@ import (
 )
 
 func TestResolveWildcardCertificateProfile(t *testing.T) {
+	for _, providerType := range []string{dnsprovider.AliDNS, dnsprovider.Cloudflare} {
+		t.Run(providerType, func(t *testing.T) { testResolveWildcardCertificateProfile(t, providerType) })
+	}
+}
+
+func testResolveWildcardCertificateProfile(t *testing.T, providerType string) {
 	database, err := gorm.Open(sqlite.Open("file:"+uuid.NewString()+"?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
@@ -21,7 +27,7 @@ func TestResolveWildcardCertificateProfile(t *testing.T) {
 	if err := database.AutoMigrate(&dnsprovider.DNSProvider{}, &certificate.CertificateProfile{}); err != nil {
 		t.Fatalf("迁移测试数据库失败: %v", err)
 	}
-	provider := dnsprovider.DNSProvider{Name: "阿里云", ProviderType: "alidns", EncryptedConfig: "encrypted", Enabled: true}
+	provider := dnsprovider.DNSProvider{Name: providerType, ProviderType: providerType, EncryptedConfig: "encrypted", Enabled: true}
 	if err := database.Create(&provider).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +45,7 @@ func TestResolveWildcardCertificateProfile(t *testing.T) {
 	if err := ResolveCertificateProfiles(context.Background(), database, sites); err != nil {
 		t.Fatalf("解析证书配置失败: %v", err)
 	}
-	if sites[0].DNSProviderID == nil || *sites[0].DNSProviderID != provider.Id {
+	if sites[0].DNSProvider != providerType || sites[0].DNSProviderID == nil || *sites[0].DNSProviderID != provider.Id {
 		t.Fatal("站点未继承 DNS Provider")
 	}
 	if sites[0].ResolvedCertificateSubjects != profile.Subjects {

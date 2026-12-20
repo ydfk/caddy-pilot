@@ -28,7 +28,8 @@ COPY caddy-modules/alidns /src/caddy-modules/alidns
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     xcaddy build \
-      --with github.com/caddy-dns/alidns=/src/caddy-modules/alidns
+      --with github.com/caddy-dns/alidns=/src/caddy-modules/alidns \
+      --with github.com/caddy-dns/cloudflare@v0.2.4
 
 FROM caddy:${CADDY_VERSION}-alpine
 RUN apk add --no-cache ca-certificates tzdata \

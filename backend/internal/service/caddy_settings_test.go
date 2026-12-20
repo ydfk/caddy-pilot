@@ -65,4 +65,13 @@ func TestCaddySettingsMigratesLegacyDefaults(t *testing.T) {
 	if settings != DefaultCaddySettings() {
 		t.Fatalf("旧默认源未迁移: %+v", settings)
 	}
+	settings.VersionCheckURL = "https://mirror.example/check"
+	settings.DownloadURL = legacyAliDNSDownloadURL
+	if err := SaveCaddySettings(database, settings); err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := LoadCaddySettings(database)
+	if err != nil || migrated.DownloadURL != DefaultCaddyDownloadURL || migrated.VersionCheckURL != settings.VersionCheckURL {
+		t.Fatalf("旧 AliDNS 下载源迁移失败: %+v, %v", migrated, err)
+	}
 }

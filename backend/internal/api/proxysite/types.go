@@ -30,7 +30,7 @@ type SitePayload struct {
 	CertificateType               string            `json:"certificate_type" enum:"single,wildcard" doc:"证书类型"`
 	CertificateDomain             string            `json:"certificate_domain" doc:"通配符证书域名"`
 	ACMEChallengeType             string            `json:"acme_challenge_type" enum:"http,dns" doc:"ACME 验证方式"`
-	DNSProvider                   string            `json:"dns_provider" enum:"alidns" doc:"DNS-01 服务商"`
+	DNSProvider                   string            `json:"dns_provider,omitempty" enum:"alidns,cloudflare" doc:"DNS-01 服务商"`
 	DNSProviderID                 *uuid.UUID        `json:"dns_provider_id,omitempty" doc:"系统 DNS Provider"`
 	CertificateProfileID          *uuid.UUID        `json:"certificate_profile_id,omitempty" doc:"系统证书配置"`
 	EnableGzip                    bool              `json:"enable_gzip" doc:"启用 gzip 和 zstd"`

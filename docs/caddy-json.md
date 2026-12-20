@@ -58,7 +58,7 @@ Caddy 官方只提供 Caddyfile 到 JSON 的配置适配器，不提供 JSON 到
 
 ## HTTPS 与证书
 
-HTTPS server 显式生成 TLS connection policy。域名证书默认使用 HTTP/TLS-ALPN 验证，也可以选择 DNS-01；通配符证书引用系统证书配置并强制使用 DNS-01。生成器同时将通配符 subjects 写入 `tls.certificates.automate`，明确要求 Caddy 管理通配符证书，并避免自动 HTTPS 再为已覆盖的站点签发单域名证书。阿里云凭据在数据库中加密保存，生成 JSON 只写入按 Provider ID 隔离的环境变量占位符，因此 AccessKey 不会进入配置版本。全局关闭 Caddy 自动 HTTP 跳转，由生成器按站点的 `force_https` 显式控制。
+HTTPS server 显式生成 TLS connection policy。域名证书默认使用 HTTP/TLS-ALPN 验证，也可以选择 DNS-01；通配符证书引用系统证书配置并强制使用 DNS-01。生成器同时将通配符 subjects 写入 `tls.certificates.automate`，明确要求 Caddy 管理通配符证书，并避免自动 HTTPS 再为已覆盖的站点签发单域名证书。阿里云 AccessKey 和 Cloudflare API Token 在数据库中加密保存，生成 JSON 只写入按 Provider ID 隔离的环境变量占位符，因此凭据明文不会进入配置版本。全局关闭 Caddy 自动 HTTP 跳转，由生成器按站点的 `force_https` 显式控制。
 
 启用 `enable_log` 的站点会写入独立的 `access.log`，并通过 server `logger_names` 按域名启用；该日志同时供全局日志页和仪表盘最近 24 小时统计使用。
 
@@ -75,4 +75,4 @@ JSON 无法解析时回滚失败，并创建带错误信息的失败版本。
 
 ## 单元测试
 
-测试覆盖空站点、host 与 reverse_proxy、停用过滤、多上游、类型化 transport、TLS policy、阿里云 DNS-01、管理入口注入和历史配置修复。
+测试覆盖空站点、host 与 reverse_proxy、停用过滤、多上游、类型化 transport、TLS policy、阿里云和 Cloudflare DNS-01、管理入口注入和历史配置修复。

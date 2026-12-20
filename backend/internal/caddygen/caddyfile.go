@@ -101,7 +101,9 @@ func writeProxySite(output *strings.Builder, site proxysite.ProxySite) error {
 		return err
 	}
 	if site.EnableHTTPS && site.ACMEChallengeType == "dns" {
-		writeDNSIssuer(output, site)
+		if err := writeDNSIssuer(output, site); err != nil {
+			return err
+		}
 	}
 	if strings.TrimSpace(site.AdvancedJSON) != "" {
 		output.WriteString("\t# advanced_json 仅能在 JSON 视图中完整表达\n")
@@ -221,24 +223,29 @@ func writeReverseProxy(output *strings.Builder, site proxysite.ProxySite, upstre
 	return nil
 }
 
-func writeDNSIssuer(output *strings.Builder, site proxysite.ProxySite) {
+func writeDNSIssuer(output *strings.Builder, site proxysite.ProxySite) error {
 	if site.CertificateType == "wildcard" {
 		output.WriteString("\t# 通配符证书由 JSON 的 tls.certificates.automate 统一管理和复用\n")
-		return
+		return nil
 	}
-	idName, secretName, regionName := "ALIYUN_ACCESS_KEY_ID", "ALIYUN_ACCESS_KEY_SECRET", ""
-	if site.DNSProviderID != nil {
-		idName, secretName, regionName = dnsprovider.EnvNames(*site.DNSProviderID)
+	provider, err := dnsChallengeProvider(site)
+	if err != nil {
+		return err
 	}
 	output.WriteString("\ttls {\n")
-	output.WriteString("\t\tdns alidns {\n")
-	fmt.Fprintf(output, "\t\t\taccess_key_id {env.%s}\n", idName)
-	fmt.Fprintf(output, "\t\t\taccess_key_secret {env.%s}\n", secretName)
-	if regionName != "" {
-		fmt.Fprintf(output, "\t\t\tregion_id {env.%s}\n", regionName)
+	if provider["name"] == dnsprovider.Cloudflare {
+		fmt.Fprintf(output, "\t\tdns cloudflare %s\n", provider["api_token"])
+	} else {
+		output.WriteString("\t\tdns alidns {\n")
+		for _, key := range []string{"access_key_id", "access_key_secret", "region_id"} {
+			if value, ok := provider[key]; ok {
+				fmt.Fprintf(output, "\t\t\t%s %s\n", key, value)
+			}
+		}
+		output.WriteString("\t\t}\n")
 	}
-	output.WriteString("\t\t}\n")
 	output.WriteString("\t}\n")
+	return nil
 }
 
 func siteAddresses(domains []string, https, forceHTTPS bool) []string {

@@ -309,6 +309,7 @@ func siteFromPayload(payload SitePayload) (model.ProxySite, error) {
 	if challengeType != "http" && challengeType != "dns" {
 		return model.ProxySite{}, errors.New("不支持的 ACME 验证方式")
 	}
+	providerID := payload.DNSProviderID
 	if certificateType == "wildcard" {
 		challengeType = "dns"
 		if payload.CertificateProfileID == nil {
@@ -318,22 +319,22 @@ func siteFromPayload(payload SitePayload) (model.ProxySite, error) {
 		if err := db.DB.Where("id = ? AND certificate_type = ? AND enabled = ?", *payload.CertificateProfileID, "wildcard", true).First(&profile).Error; err != nil {
 			return model.ProxySite{}, errors.New("选择的通配符证书不存在或未启用")
 		}
+		providerID = profile.DNSProviderID
+		payload.DNSProviderID = nil
 	}
 	dnsProvider := ""
 	if challengeType == "dns" {
-		dnsProvider = defaultString(strings.TrimSpace(payload.DNSProvider), "alidns")
-		if dnsProvider != "alidns" {
-			return model.ProxySite{}, errors.New("当前只支持阿里云 DNS")
+		if providerID == nil {
+			return model.ProxySite{}, errors.New("DNS-01 必须选择系统 DNS Provider")
 		}
-		if certificateType == "single" {
-			if payload.DNSProviderID == nil {
-				return model.ProxySite{}, errors.New("DNS-01 必须选择系统 DNS Provider")
-			}
-			var provider dnsProviderModel.DNSProvider
-			if err := db.DB.Where("id = ? AND enabled = ?", *payload.DNSProviderID, true).First(&provider).Error; err != nil {
-				return model.ProxySite{}, errors.New("选择的 DNS Provider 不存在或未启用")
-			}
+		var provider dnsProviderModel.DNSProvider
+		if err := db.DB.Where("id = ? AND enabled = ?", *providerID, true).First(&provider).Error; err != nil {
+			return model.ProxySite{}, errors.New("选择的 DNS Provider 不存在或未启用")
 		}
+		if !dnsProviderModel.Supported(provider.ProviderType) {
+			return model.ProxySite{}, errors.New("不支持的 DNS 服务商")
+		}
+		dnsProvider = provider.ProviderType
 	}
 	name := strings.TrimSpace(payload.Name)
 	if name == "" {

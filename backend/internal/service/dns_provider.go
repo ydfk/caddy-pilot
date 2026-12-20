@@ -13,13 +13,14 @@ import (
 	"gorm.io/gorm"
 )
 
-type AliDNSConfig struct {
-	AccessKeyID     string `json:"access_key_id"`
-	AccessKeySecret string `json:"access_key_secret"`
+type DNSProviderConfig struct {
+	APIToken        string `json:"api_token,omitempty"`
+	AccessKeyID     string `json:"access_key_id,omitempty"`
+	AccessKeySecret string `json:"access_key_secret,omitempty"`
 	RegionID        string `json:"region_id,omitempty"`
 }
 
-func EncryptAliDNSConfig(value AliDNSConfig) (string, error) {
+func EncryptDNSProviderConfig(value DNSProviderConfig) (string, error) {
 	payload, err := json.Marshal(value)
 	if err != nil {
 		return "", err
@@ -31,18 +32,18 @@ func EncryptAliDNSConfig(value AliDNSConfig) (string, error) {
 	return box.Encrypt(payload)
 }
 
-func DecryptAliDNSConfig(value string) (AliDNSConfig, error) {
+func DecryptDNSProviderConfig(value string) (DNSProviderConfig, error) {
 	box, err := NewSecretBox()
 	if err != nil {
-		return AliDNSConfig{}, err
+		return DNSProviderConfig{}, err
 	}
 	payload, err := box.Decrypt(value)
 	if err != nil {
-		return AliDNSConfig{}, err
+		return DNSProviderConfig{}, err
 	}
-	var result AliDNSConfig
+	var result DNSProviderConfig
 	if err := json.Unmarshal(payload, &result); err != nil {
-		return AliDNSConfig{}, err
+		return DNSProviderConfig{}, err
 	}
 	return result, nil
 }
@@ -54,18 +55,27 @@ func LoadDNSProviderEnvironment(ctx context.Context, database *gorm.DB) error {
 	}
 	for _, provider := range providers {
 		idName, secretName, regionName := dnsprovider.EnvNames(provider.Id)
-		_ = os.Unsetenv(idName)
-		_ = os.Unsetenv(secretName)
-		_ = os.Unsetenv(regionName)
+		tokenName := dnsprovider.CloudflareTokenEnv(provider.Id)
+		for _, name := range []string{idName, secretName, regionName, tokenName} {
+			if err := os.Unsetenv(name); err != nil {
+				return err
+			}
+		}
 		if !provider.Enabled || provider.DeletedAt.Valid {
 			continue
 		}
-		if provider.ProviderType != "alidns" {
+		if !dnsprovider.Supported(provider.ProviderType) {
 			continue
 		}
-		config, err := DecryptAliDNSConfig(provider.EncryptedConfig)
+		config, err := DecryptDNSProviderConfig(provider.EncryptedConfig)
 		if err != nil {
 			return fmt.Errorf("解密 DNS Provider %s 失败: %w", provider.Name, err)
+		}
+		if provider.ProviderType == dnsprovider.Cloudflare {
+			if err := os.Setenv(tokenName, config.APIToken); err != nil {
+				return err
+			}
+			continue
 		}
 		if err := os.Setenv(idName, config.AccessKeyID); err != nil {
 			return err

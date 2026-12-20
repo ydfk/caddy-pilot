@@ -1,8 +1,10 @@
 package dnsprovider
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 
 	"go-fiber-starter/internal/model/certificate"
@@ -22,7 +24,7 @@ func List(_ context.Context, _ *struct{}) (*DNSProviderListOutput, error) {
 	}
 	output := &DNSProviderListOutput{Body: make([]DNSProviderResponse, 0, len(providers))}
 	for _, provider := range providers {
-		config, err := service.DecryptAliDNSConfig(provider.EncryptedConfig)
+		config, err := service.DecryptDNSProviderConfig(provider.EncryptedConfig)
 		if err != nil {
 			return nil, huma.Error500InternalServerError("解密 DNS Provider 失败")
 		}
@@ -32,14 +34,11 @@ func List(_ context.Context, _ *struct{}) (*DNSProviderListOutput, error) {
 }
 
 func Create(ctx context.Context, input *DNSProviderCreateInput) (*DNSProviderOutput, error) {
-	if input.Body.ProviderType != "alidns" {
-		return nil, huma.Error400BadRequest("当前只支持阿里云 DNS")
+	var config service.DNSProviderConfig
+	if err := input.Body.applyCredentials(&config, input.Body.ProviderType); err != nil {
+		return nil, err
 	}
-	config := service.AliDNSConfig{
-		AccessKeyID: strings.TrimSpace(input.Body.AccessKeyID), AccessKeySecret: input.Body.AccessKeySecret,
-		RegionID: defaultRegion(input.Body.RegionID),
-	}
-	encrypted, err := service.EncryptAliDNSConfig(config)
+	encrypted, err := service.EncryptDNSProviderConfig(config)
 	if err != nil {
 		return nil, huma.Error500InternalServerError("加密 DNS Provider 失败")
 	}
@@ -47,7 +46,16 @@ func Create(ctx context.Context, input *DNSProviderCreateInput) (*DNSProviderOut
 		Name: strings.TrimSpace(input.Body.Name), ProviderType: input.Body.ProviderType,
 		EncryptedConfig: encrypted, Enabled: input.Body.Enabled,
 	}
-	if err := db.DB.Create(&provider).Error; err != nil {
+	if err := db.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&provider).Error; err != nil {
+			return err
+		}
+		// GORM 创建时会将 false 替换为模型默认值 true。
+		if !input.Body.Enabled {
+			return tx.Model(&provider).Update("enabled", false).Error
+		}
+		return nil
+	}); err != nil {
 		return nil, huma.Error500InternalServerError("创建 DNS Provider 失败", err)
 	}
 	if err := service.ApplyDNSProviderRuntime(ctx, db.DB); err != nil {
@@ -61,20 +69,24 @@ func Update(ctx context.Context, input *DNSProviderUpdateInput) (*DNSProviderOut
 	if err != nil {
 		return nil, err
 	}
-	config, err := service.DecryptAliDNSConfig(provider.EncryptedConfig)
+	config, err := service.DecryptDNSProviderConfig(provider.EncryptedConfig)
 	if err != nil {
 		return nil, huma.Error500InternalServerError("解密 DNS Provider 失败")
 	}
-	if value := strings.TrimSpace(input.Body.AccessKeyID); value != "" {
-		config.AccessKeyID = value
+	if input.Body.ProviderType != "" && input.Body.ProviderType != provider.ProviderType {
+		return nil, huma.Error400BadRequest("不能更改已有账号的 DNS 服务商")
 	}
-	config.RegionID = defaultRegion(input.Body.RegionID)
-	if input.Body.AccessKeySecret != "" {
-		config.AccessKeySecret = input.Body.AccessKeySecret
+	if err := input.Body.applyCredentials(&config, provider.ProviderType); err != nil {
+		return nil, err
+	}
+	if provider.Enabled && !input.Body.Enabled {
+		if err := checkActiveProvider(ctx, provider); err != nil {
+			return nil, err
+		}
 	}
 	provider.Name = strings.TrimSpace(input.Body.Name)
 	provider.Enabled = input.Body.Enabled
-	provider.EncryptedConfig, err = service.EncryptAliDNSConfig(config)
+	provider.EncryptedConfig, err = service.EncryptDNSProviderConfig(config)
 	if err != nil {
 		return nil, huma.Error500InternalServerError("加密 DNS Provider 失败")
 	}
@@ -104,6 +116,9 @@ func Delete(ctx context.Context, input *DNSProviderIDInput) (*struct{}, error) {
 	if count > 0 {
 		return nil, huma.Error400BadRequest("DNS Provider 仍被证书或代理站点引用，无法删除")
 	}
+	if err := checkActiveProvider(ctx, provider); err != nil {
+		return nil, err
+	}
 	if err := db.DB.Delete(&provider).Error; err != nil {
 		return nil, huma.Error500InternalServerError("删除 DNS Provider 失败", err)
 	}
@@ -111,6 +126,22 @@ func Delete(ctx context.Context, input *DNSProviderIDInput) (*struct{}, error) {
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
 	return nil, nil
+}
+
+// Cloudflare 模块在启动时要求 Token 有效。草稿可能已解绑，但运行中的配置仍在使用它。
+func checkActiveProvider(ctx context.Context, provider model.DNSProvider) error {
+	manager := service.ManagedCaddy()
+	if provider.ProviderType != model.Cloudflare || manager == nil {
+		return nil
+	}
+	active, err := manager.GetConfig(ctx)
+	if err != nil {
+		return huma.Error500InternalServerError("检查 Caddy 当前 DNS Provider 引用失败")
+	}
+	if bytes.Contains(active, []byte("{env."+model.CloudflareTokenEnv(provider.Id)+"}")) {
+		return huma.Error400BadRequest("Caddy 仍在使用此 Cloudflare 账号，请先解除引用并发布配置")
+	}
+	return nil
 }
 
 func find(id string) (model.DNSProvider, error) {
@@ -122,6 +153,41 @@ func find(id string) (model.DNSProvider, error) {
 		return provider, huma.Error500InternalServerError("查询 DNS Provider 失败")
 	}
 	return provider, nil
+}
+
+// 与 caddy-dns/cloudflare v0.2.4 保持一致，避免插件在格式错误时将 Token 写入报错。
+var cloudflareTokenPattern = regexp.MustCompile(`^([A-Za-z0-9_-]{35,50}|cf(ut|at)_[A-Za-z0-9_-]{32,256})$`)
+
+func (fields DNSProviderFields) applyCredentials(config *service.DNSProviderConfig, providerType string) error {
+	switch providerType {
+	case model.Cloudflare:
+		if fields.AccessKeyID != "" || fields.AccessKeySecret != "" || fields.RegionID != "" {
+			return huma.Error400BadRequest("Cloudflare 仅使用 API Token")
+		}
+		if token := strings.TrimSpace(fields.APIToken); token != "" {
+			config.APIToken = token
+		}
+		if !cloudflareTokenPattern.MatchString(config.APIToken) {
+			return huma.Error400BadRequest("请填写有效的 Cloudflare API Token")
+		}
+	case model.AliDNS:
+		if fields.APIToken != "" {
+			return huma.Error400BadRequest("阿里云 DNS 不支持 API Token")
+		}
+		if keyID := strings.TrimSpace(fields.AccessKeyID); keyID != "" {
+			config.AccessKeyID = keyID
+		}
+		if fields.AccessKeySecret != "" {
+			config.AccessKeySecret = fields.AccessKeySecret
+		}
+		if config.AccessKeyID == "" || strings.TrimSpace(config.AccessKeySecret) == "" {
+			return huma.Error400BadRequest("请填写阿里云 AccessKey ID 和 AccessKey Secret")
+		}
+		config.RegionID = defaultRegion(fields.RegionID)
+	default:
+		return huma.Error400BadRequest("不支持的 DNS 服务商")
+	}
+	return nil
 }
 
 func defaultRegion(value string) string {

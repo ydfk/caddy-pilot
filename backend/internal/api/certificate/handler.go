@@ -175,6 +175,9 @@ func profileFromPayload(payload CertificateProfilePayload) (model.CertificatePro
 		if err := db.DB.Where("id = ? AND enabled = ?", *payload.DNSProviderID, true).First(&provider).Error; err != nil {
 			return model.CertificateProfile{}, nil, errors.New("选择的 DNS Provider 不存在或未启用")
 		}
+		if !dnsprovider.Supported(provider.ProviderType) {
+			return model.CertificateProfile{}, nil, errors.New("不支持的 DNS 服务商")
+		}
 	}
 	encoded, _ := json.Marshal(subjects)
 	return model.CertificateProfile{

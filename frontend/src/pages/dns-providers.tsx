@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import {
   createDNSProvider,
   deleteDNSProvider,
+  dnsProviderNames,
   listDNSProviders,
   updateDNSProvider,
   type DNSProvider,
@@ -79,7 +80,9 @@ export default function DNSProvidersPage() {
       <Card>
         <CardHeader>
           <CardTitle>服务商账号</CardTitle>
-          <CardDescription>当前支持阿里云 DNS，数据结构已预留其他服务商。</CardDescription>
+          <CardDescription>
+            支持阿里云 DNS 和 Cloudflare，可为不同域名分别配置账号。
+          </CardDescription>
         </CardHeader>
         <CardContent>
           {providers.length === 0 ? (
@@ -89,7 +92,7 @@ export default function DNSProvidersPage() {
                   <CloudCog />
                 </EmptyMedia>
                 <EmptyTitle>还没有 DNS Provider</EmptyTitle>
-                <EmptyDescription>添加阿里云凭据后即可配置 DNS-01。</EmptyDescription>
+                <EmptyDescription>添加服务商凭据后即可配置 DNS-01。</EmptyDescription>
               </EmptyHeader>
             </Empty>
           ) : (
@@ -105,18 +108,23 @@ export default function DNSProvidersPage() {
                       </Badge>
                     </div>
                     <p className="font-mono text-xs text-muted-foreground">
-                      {provider.access_key_id_hint} · {provider.region_id}
+                      {dnsProviderNames[provider.provider_type]}
+                      {provider.provider_type === "alidns"
+                        ? ` · ${provider.access_key_id_hint} · ${provider.region_id}`
+                        : " · API Token"}
                     </p>
                   </div>
-                  <DNSProviderLogsDialog
-                    provider={provider}
-                    trigger={
-                      <Button variant="ghost" size="sm">
-                        <ScrollText />
-                        日志
-                      </Button>
-                    }
-                  />
+                  {provider.provider_type === "alidns" && (
+                    <DNSProviderLogsDialog
+                      provider={provider}
+                      trigger={
+                        <Button variant="ghost" size="sm">
+                          <ScrollText />
+                          日志
+                        </Button>
+                      }
+                    />
+                  )}
                   <DNSProviderDialog
                     provider={provider}
                     trigger={

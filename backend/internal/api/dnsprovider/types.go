@@ -9,18 +9,20 @@ import (
 )
 
 type DNSProviderCreatePayload struct {
-	Name            string `json:"name" minLength:"1" maxLength:"128"`
-	ProviderType    string `json:"provider_type" enum:"alidns"`
-	AccessKeyID     string `json:"access_key_id" minLength:"1" maxLength:"256"`
-	AccessKeySecret string `json:"access_key_secret" minLength:"1" maxLength:"256"`
-	RegionID        string `json:"region_id,omitempty" maxLength:"64"`
-	Enabled         bool   `json:"enabled"`
+	ProviderType string `json:"provider_type" enum:"alidns,cloudflare"`
+	DNSProviderFields
 }
 
 type DNSProviderUpdatePayload struct {
+	ProviderType string `json:"provider_type,omitempty" enum:"alidns,cloudflare"`
+	DNSProviderFields
+}
+
+type DNSProviderFields struct {
 	Name            string `json:"name" minLength:"1" maxLength:"128"`
 	AccessKeyID     string `json:"access_key_id,omitempty" maxLength:"256" doc:"留空时保留原 AccessKey ID"`
 	AccessKeySecret string `json:"access_key_secret,omitempty" maxLength:"256" doc:"留空时保留原密钥"`
+	APIToken        string `json:"api_token,omitempty" doc:"Cloudflare API Token，编辑时留空保留原值"`
 	RegionID        string `json:"region_id,omitempty" maxLength:"64"`
 	Enabled         bool   `json:"enabled"`
 }
@@ -57,6 +59,9 @@ func responseFromModel(provider model.DNSProvider, accessKeyID, regionID string)
 }
 
 func maskValue(value string) string {
+	if value == "" {
+		return ""
+	}
 	if len(value) <= 6 {
 		return "******"
 	}

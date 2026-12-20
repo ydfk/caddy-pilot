@@ -1,3 +1,4 @@
+import type { DNSProviderType } from "./dns-providers";
 import { apiRequest } from "./client";
 
 export type ProxySitePayload = {
@@ -21,7 +22,7 @@ export type ProxySitePayload = {
   certificate_type: "single" | "wildcard";
   certificate_domain: string;
   acme_challenge_type: "http" | "dns";
-  dns_provider: "" | "alidns";
+  dns_provider: "" | DNSProviderType;
   dns_provider_id?: string;
   certificate_profile_id?: string;
   enable_gzip: boolean;

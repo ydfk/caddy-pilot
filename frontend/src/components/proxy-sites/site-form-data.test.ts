@@ -42,6 +42,26 @@ describe("代理站点表单转换", () => {
     expect(payload.description).toBe("内网服务");
   });
 
+  test("DNS-01 按所选账号或通配符证书确定服务商，编辑时保留 Cloudflare", () => {
+    const providers = [{ id: "cf", provider_type: "cloudflare" as const }];
+    const values = { ...defaultSiteValues, acmeChallengeType: "dns" as const, dnsProviderID: "cf" };
+    expect(payloadFromForm(values, false, providers)).toMatchObject({
+      dns_provider: "cloudflare",
+      dns_provider_id: "cf",
+    });
+    const wildcard = payloadFromForm(
+      { ...values, certificateType: "wildcard", certificateProfileID: "wild", dnsProviderID: "" },
+      false,
+      providers,
+      [{ id: "wild", dns_provider_id: "cf" }]
+    );
+    expect(wildcard.dns_provider).toBe("cloudflare");
+    expect(wildcard.dns_provider_id).toBeUndefined();
+    expect(
+      formValuesFromSite({ ...sampleSite(), dns_provider: "cloudflare" }, false).dnsProvider
+    ).toBe("cloudflare");
+  });
+
   test("域名优先匹配最具体的通配符证书", () => {
     const broad = sampleCertificate("broad", ["*.example.com"]);
     const specific = sampleCertificate("specific", ["*.internal.example.com"]);

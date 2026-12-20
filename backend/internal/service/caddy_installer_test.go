@@ -19,13 +19,37 @@ func TestCaddyInstallerBuildsPlatformDownloadURL(t *testing.T) {
 		DownloadURL: DefaultCaddyDownloadURL,
 		ChecksumURL: DefaultCaddyChecksumURL,
 	}
-	want := "https://caddyserver.com/api/download?os=windows&arch=amd64&p=github.com/caddy-dns/alidns&v=2.11.4"
+	want := "https://caddyserver.com/api/download?os=windows&arch=amd64&p=github.com/caddy-dns/alidns&p=github.com/caddy-dns/cloudflare&v=2.11.4"
 	if got := installer.downloadURL("2.11.4"); got != want {
 		t.Fatalf("下载地址不正确: %s", got)
 	}
 	checksumWant := ""
 	if got := installer.checksumURL("2.11.4"); got != checksumWant {
 		t.Fatalf("校验和地址不正确: %s", got)
+	}
+}
+
+func TestCaddyDynamicDownloadUsesActualVersion(t *testing.T) {
+	binary := os.Getenv("CADDYPILOT_TEST_CADDY")
+	if binary == "" {
+		t.Skip("未设置双 DNS 模块测试程序")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, binary)
+	}))
+	defer server.Close()
+	installer := NewCaddyInstaller()
+	installer.RuntimeDir = t.TempDir()
+	installer.DownloadURL = server.URL + "/caddyserver.com/api/download"
+	installed, err := installer.Install(t.Context(), "2.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if installed.Version == "2.0.0" || installed.BinaryPath != installer.versionedBinary(installed.Version) {
+		t.Fatal("动态构建结果未按实际版本安装")
+	}
+	if err := installer.Select(installed.Version); err != nil {
+		t.Fatal(err)
 	}
 }
 

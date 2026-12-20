@@ -2,7 +2,7 @@ import { Plus } from "lucide-react";
 import { Controller, type Control, type FieldErrors } from "react-hook-form";
 
 import type { CertificateProfile, CertificateProfilePayload } from "@/api/certificates";
-import type { DNSProvider, DNSProviderPayload } from "@/api/dns-providers";
+import { dnsProviderNames, type DNSProvider, type DNSProviderPayload } from "@/api/dns-providers";
 import { CertificateDialog } from "@/components/certificate-dialog";
 import { DNSProviderDialog } from "@/components/dns-provider-dialog";
 import { Button } from "@/components/ui/button";
@@ -145,7 +145,7 @@ export function CertificateOptions({
                     <SelectGroup>
                       {enabledProviders.map((provider) => (
                         <SelectItem key={provider.id} value={provider.id}>
-                          {provider.name} · 阿里云 DNS
+                          {provider.name} · {dnsProviderNames[provider.provider_type]}
                         </SelectItem>
                       ))}
                     </SelectGroup>

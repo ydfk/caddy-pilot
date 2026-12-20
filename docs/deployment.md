@@ -91,12 +91,12 @@ CADDYPILOT_DNS_SERVER=1.1.1.1
 
 修改后运行 `docker compose up -d --force-recreate`。更新检查的 DNS 错误会直接提示 `CADDYPILOT_DNS_SERVER`，已有 Caddy 运行和站点访问不受版本检查失败影响。
 
-版本校验地址和下载地址不参与容器正常启动：镜像构建时会使用带阿里云 DNS 审计模块的最新稳定 Caddy 2.x。国内网络无法访问 GitHub 时，只会影响“检查更新”和“在线更新”，不会影响已有站点运行。
+版本校验地址和下载地址不参与容器正常启动：镜像构建时会使用带阿里云 DNS 审计模块和 Cloudflare DNS 模块的最新稳定 Caddy 2.x。国内网络无法访问 GitHub 时，只会影响“检查更新”和“在线更新”，不会影响已有站点运行。
 
 这三个地址在“Caddy 管理 → 更新源设置”中修改并保存到 SQLite，不再使用 Docker 环境变量：
 
 - 版本校验地址：默认读取 Caddy 官方 GitHub Release，也兼容返回 `tag_name` 或 `version` 的 JSON。
-- Caddy 下载地址：默认使用 Caddy 官方动态构建服务并包含 AliDNS 模块，也支持 `{version}`、`{os}`、`{arch}`、`{ext}` 占位符。
+- Caddy 下载地址：默认使用 Caddy 官方动态构建服务并包含 AliDNS 和 Cloudflare 模块，也支持 `{version}`、`{os}`、`{arch}`、`{ext}` 占位符。
 - SHA-512 清单地址：官方动态构建源默认留空；自定义静态下载源可填写清单并在安装前强制校验。
 
 在线下载支持断点续传和最多三次退避重试，页面刷新后仍会恢复任务进度或最后一次失败原因。普通部署无需修改；国内部署可配置可信镜像，或使用“上传 Caddy 安装包”作为兜底。
@@ -130,9 +130,7 @@ docker compose start
 
 用户不需要安装或启动 Caddy。Docker 镜像带有基础版本；Windows 独立环境缺少运行时时，后端会根据目标版本和系统中保存的下载地址自动下载到项目 `data/runtime/`。
 
-Docker 镜像和默认托管下载都包含 `github.com/caddy-dns/alidns`。使用自定义下载地址时，必须确保目标 Caddy 同样包含该模块，否则阿里云 DNS-01 配置无法加载。
-
-阿里云 AccessKey 在“证书与访问 → DNS Provider”中配置，系统使用自动生成的独立密钥进行 AES-GCM 加密。
+Docker 镜像和默认托管下载均配置了 `github.com/caddy-dns/alidns` 和 `github.com/caddy-dns/cloudflare`。自定义下载或手动上传的 Caddy 需要同时包含 `dns.providers.alidns` 和 `dns.providers.cloudflare`，可用 `caddy list-modules` 检查。旧版仅含阿里云模块的运行时需更新。官方动态构建返回的版本可能与请求版本不同，系统按实际版本安装。
 
 Windows 无 Docker 开发使用：
 
@@ -141,6 +139,16 @@ Windows 无 Docker 开发使用：
 ```
 
 完整管理界面统一访问 <http://localhost:8080>；Vite 的 3000 端口只是内部开发上游。
+
+## DNS-01 证书验证
+
+在“证书与访问 → DNS Provider”中新增账号。阿里云 DNS 使用 AccessKey，Cloudflare 使用一个 API Token。系统用独立密钥对凭据进行 AES-GCM 加密。编辑时留空可保留原密钥。
+
+1. 按 [Cloudflare 插件说明](https://github.com/caddy-dns/cloudflare/tree/v0.2.4#configuration) 为目标域名创建同时具有 `Zone.Zone:Read` 和 `Zone.DNS:Edit` 权限的 API Token。
+2. 选择 Cloudflare，填写名称和 API Token，启用并保存。保存时只检查格式，实际权限由签发过程验证。
+3. 域名证书在代理站点中选择 DNS-01 和对应账号。通配符证书先在“证书”中绑定账号，再由站点选择该证书。保存站点后发布配置。
+
+停用或删除运行中的 Cloudflare 账号前，先解绑或切换账号并发布配置。Cloudflare 签发问题可查看 Caddy 日志，按账号查看调用日志仅适用于带审计模块的阿里云 DNS。
 
 ## Docker Hub 自动发布
 

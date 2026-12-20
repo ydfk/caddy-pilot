@@ -17,7 +17,7 @@ import (
 
 const (
 	DefaultCaddyVersion     = "2.11.4"
-	DefaultCaddyDownloadURL = "https://caddyserver.com/api/download?os={os}&arch={arch}&p=github.com/caddy-dns/alidns&v={version}"
+	DefaultCaddyDownloadURL = "https://caddyserver.com/api/download?os={os}&arch={arch}&p=github.com/caddy-dns/alidns&p=github.com/caddy-dns/cloudflare&v={version}"
 	DefaultCaddyChecksumURL = ""
 	MaxCaddyUploadSize      = 128 << 20
 )
@@ -59,7 +59,14 @@ func (installer *CaddyInstaller) Ensure(ctx context.Context) (CaddyRuntimeInfo, 
 			return installer.importRuntime(ctx, runtimeInfo)
 		}
 	}
-	return installer.Install(ctx, environmentValue("CADDY_VERSION", DefaultCaddyVersion))
+	installed, err := installer.Install(ctx, environmentValue("CADDY_VERSION", DefaultCaddyVersion))
+	if err != nil {
+		return CaddyRuntimeInfo{}, err
+	}
+	if err := installer.Select(installed.Version); err != nil {
+		return CaddyRuntimeInfo{}, err
+	}
+	return installed, nil
 }
 
 func (installer *CaddyInstaller) importRuntime(ctx context.Context, runtimeInfo CaddyRuntimeInfo) (CaddyRuntimeInfo, error) {
@@ -101,9 +108,6 @@ func (installer *CaddyInstaller) Install(ctx context.Context, version string) (C
 		if runtimeInfo, inspectErr := inspectCaddyBinary(ctx, target); inspectErr == nil {
 			return runtimeInfo, nil
 		}
-		if err := os.Remove(target); err != nil {
-			return CaddyRuntimeInfo{}, fmt.Errorf("替换缺少阿里云 DNS 模块的 Caddy 失败: %w", err)
-		}
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return CaddyRuntimeInfo{}, fmt.Errorf("创建 Caddy 运行目录失败: %w", err)
@@ -123,15 +127,8 @@ func (installer *CaddyInstaller) Install(ctx context.Context, version string) (C
 	}
 	if installer.isDirectBinaryDownload() {
 		installer.report(CaddyUpdateProgress{Stage: "installing"})
-		source, err := os.Open(archivePath)
-		if err != nil {
-			return CaddyRuntimeInfo{}, err
-		}
-		defer source.Close()
-		if err := writeExecutable(target, source); err != nil {
-			return CaddyRuntimeInfo{}, err
-		}
-		return inspectCaddyBinary(ctx, target)
+		// 动态构建服务可能返回不同版本，先校验两个 DNS 模块，再按实际版本安装。
+		return installer.installPackage(ctx, archivePath, installer.binaryName())
 	}
 	installer.report(CaddyUpdateProgress{Stage: "installing"})
 	if err := installer.extractBinary(archivePath, target); err != nil {
@@ -203,6 +200,10 @@ func (installer *CaddyInstaller) SaveUpload(source io.Reader) (string, error) {
 
 func (installer *CaddyInstaller) InstallUpload(ctx context.Context, uploadPath, filename string) (CaddyRuntimeInfo, error) {
 	installer.report(CaddyUpdateProgress{Stage: "verifying"})
+	return installer.installPackage(ctx, uploadPath, filename)
+}
+
+func (installer *CaddyInstaller) installPackage(ctx context.Context, packagePath, filename string) (CaddyRuntimeInfo, error) {
 	directory, err := os.MkdirTemp(filepath.Join(installer.RuntimeDir, "caddy"), ".install-")
 	if err != nil {
 		return CaddyRuntimeInfo{}, fmt.Errorf("创建 Caddy 安装目录失败: %w", err)
@@ -212,23 +213,23 @@ func (installer *CaddyInstaller) InstallUpload(ctx context.Context, uploadPath, 
 	lowerName := strings.ToLower(filename)
 	switch {
 	case strings.HasSuffix(lowerName, ".zip"):
-		err = extractCaddyZip(uploadPath, candidate, installer.binaryName())
+		err = extractCaddyZip(packagePath, candidate, installer.binaryName())
 	case strings.HasSuffix(lowerName, ".tar.gz"), strings.HasSuffix(lowerName, ".tgz"):
-		err = extractCaddyTarGzip(uploadPath, candidate, installer.binaryName())
+		err = extractCaddyTarGzip(packagePath, candidate, installer.binaryName())
 	default:
 		var source *os.File
-		source, err = os.Open(uploadPath)
+		source, err = os.Open(packagePath)
 		if err == nil {
 			defer source.Close()
 			err = writeExecutable(candidate, source)
 		}
 	}
 	if err != nil {
-		return CaddyRuntimeInfo{}, fmt.Errorf("解包 Caddy 上传文件失败: %w", err)
+		return CaddyRuntimeInfo{}, fmt.Errorf("解包 Caddy 文件失败: %w", err)
 	}
 	runtimeInfo, err := inspectCaddyBinary(ctx, candidate)
 	if err != nil {
-		return CaddyRuntimeInfo{}, fmt.Errorf("校验上传的 Caddy 失败: %w", err)
+		return CaddyRuntimeInfo{}, fmt.Errorf("校验 Caddy 失败: %w", err)
 	}
 	target := installer.versionedBinary(runtimeInfo.Version)
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {

@@ -1,9 +1,16 @@
 import { apiRequest } from "./client";
 
+export const dnsProviderNames = {
+  alidns: "阿里云 DNS",
+  cloudflare: "Cloudflare",
+} as const;
+
+export type DNSProviderType = keyof typeof dnsProviderNames;
+
 export type DNSProvider = {
   id: string;
   name: string;
-  provider_type: "alidns";
+  provider_type: DNSProviderType;
   access_key_id_hint: string;
   region_id: string;
   enabled: boolean;
@@ -13,12 +20,11 @@ export type DNSProvider = {
 
 export type DNSProviderPayload = {
   name: string;
-  provider_type: "alidns";
-  access_key_id: string;
-  access_key_secret: string;
-  region_id: string;
   enabled: boolean;
-};
+} & (
+  | { provider_type: "alidns"; access_key_id: string; access_key_secret: string; region_id: string }
+  | { provider_type: "cloudflare"; api_token: string }
+);
 
 export const listDNSProviders = () => apiRequest<DNSProvider[]>("/api/dns-providers");
 export const createDNSProvider = (payload: DNSProviderPayload) =>

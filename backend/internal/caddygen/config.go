@@ -193,8 +193,32 @@ func siteTLSPolicy(site proxysite.ProxySite) (map[string]any, error) {
 			return nil, fmt.Errorf("通配符证书域名不能为空")
 		}
 	}
+	provider, err := dnsChallengeProvider(site)
+	if err != nil {
+		return nil, err
+	}
+	issuer := map[string]any{
+		"module":     "acme",
+		"challenges": map[string]any{"dns": map[string]any{"provider": provider}},
+	}
+	return map[string]any{"subjects": subjects, "issuers": []map[string]any{issuer}}, nil
+}
+
+func dnsChallengeProvider(site proxysite.ProxySite) (map[string]any, error) {
+	if site.DNSProvider == dnsprovider.Cloudflare {
+		if site.DNSProviderID == nil {
+			return nil, fmt.Errorf("Cloudflare DNS-01 缺少 DNS Provider ID")
+		}
+		return map[string]any{
+			"name":      dnsprovider.Cloudflare,
+			"api_token": "{env." + dnsprovider.CloudflareTokenEnv(*site.DNSProviderID) + "}",
+		}, nil
+	}
+	if site.DNSProvider != "" && site.DNSProvider != dnsprovider.AliDNS {
+		return nil, fmt.Errorf("不支持的 DNS 服务商")
+	}
 	provider := map[string]any{
-		"name": "alidns", "access_key_id": "{env.ALIYUN_ACCESS_KEY_ID}",
+		"name": dnsprovider.AliDNS, "access_key_id": "{env.ALIYUN_ACCESS_KEY_ID}",
 		"access_key_secret": "{env.ALIYUN_ACCESS_KEY_SECRET}",
 	}
 	if site.DNSProviderID != nil {
@@ -203,11 +227,7 @@ func siteTLSPolicy(site proxysite.ProxySite) (map[string]any, error) {
 		provider["access_key_secret"] = "{env." + secretName + "}"
 		provider["region_id"] = "{env." + regionName + "}"
 	}
-	issuer := map[string]any{
-		"module":     "acme",
-		"challenges": map[string]any{"dns": map[string]any{"provider": provider}},
-	}
-	return map[string]any{"subjects": subjects, "issuers": []map[string]any{issuer}}, nil
+	return provider, nil
 }
 
 func localAdminConfig() map[string]any {

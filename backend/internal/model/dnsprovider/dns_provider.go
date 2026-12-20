@@ -8,8 +8,25 @@ import (
 	"gorm.io/gorm"
 )
 
+const (
+	AliDNS     = "alidns"
+	Cloudflare = "cloudflare"
+)
+
+func Supported(providerType string) bool {
+	return providerType == AliDNS || providerType == Cloudflare
+}
+
+func envPrefix(id uuid.UUID) string {
+	return "CADDYPILOT_DNS_" + strings.ToUpper(strings.ReplaceAll(id.String(), "-", "_"))
+}
+
+func CloudflareTokenEnv(id uuid.UUID) string {
+	return envPrefix(id) + "_API_TOKEN"
+}
+
 func EnvNames(id uuid.UUID) (string, string, string) {
-	prefix := "CADDYPILOT_DNS_" + strings.ToUpper(strings.ReplaceAll(id.String(), "-", "_"))
+	prefix := envPrefix(id)
 	return prefix + "_ACCESS_KEY_ID", prefix + "_ACCESS_KEY_SECRET", prefix + "_REGION_ID"
 }
 

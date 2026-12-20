@@ -32,9 +32,10 @@ func ResolveCertificateProfiles(ctx context.Context, database *gorm.DB, sites []
 		if err := database.WithContext(ctx).Where("id = ? AND enabled = ?", *site.DNSProviderID, true).First(&provider).Error; err != nil {
 			return fmt.Errorf("站点 %s 引用的 DNS Provider 不存在或未启用", site.Name)
 		}
-		if provider.ProviderType != "alidns" {
+		if !dnsprovider.Supported(provider.ProviderType) {
 			return fmt.Errorf("站点 %s 使用了暂不支持的 DNS Provider", site.Name)
 		}
+		site.DNSProvider = provider.ProviderType
 	}
 	return nil
 }

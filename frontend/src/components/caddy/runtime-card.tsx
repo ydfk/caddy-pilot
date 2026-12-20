@@ -113,7 +113,8 @@ export function RuntimeCard({
         </div>
 
         <p className="text-xs text-muted-foreground">
-          上传包须匹配当前系统与 amd64 架构，并包含 <code>dns.providers.alidns</code> 模块。
+          上传包须匹配当前系统与 amd64 架构，并包含 <code>dns.providers.alidns</code> 和{" "}
+          <code>dns.providers.cloudflare</code> 模块。
         </p>
         {version?.error_message ? (
           <p className="rounded-lg border border-dashed p-3 text-xs text-destructive">

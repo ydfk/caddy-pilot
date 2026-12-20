@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { ProxySite, ProxySitePayload } from "@/api/proxy-sites";
+import type { DNSProvider } from "@/api/dns-providers";
 import type { CertificateProfile } from "@/api/certificates";
 
 const jsonObject = z.string().refine(isJSONObject, "请输入有效的 JSON 对象");
@@ -30,7 +31,7 @@ export const siteFormSchema = z
     certificateType: z.enum(["single", "wildcard"]),
     certificateDomain: z.string().max(253),
     acmeChallengeType: z.enum(["http", "dns"]),
-    dnsProvider: z.literal("alidns"),
+    dnsProvider: z.enum(["alidns", "cloudflare"]),
     dnsProviderID: z.string(),
     certificateProfileID: z.string(),
     enableWS: z.boolean(),
@@ -143,7 +144,7 @@ export function formValuesFromSite(site: ProxySite, clone: boolean): SiteFormVal
     certificateType: site.certificate_type || "single",
     certificateDomain: site.certificate_domain,
     acmeChallengeType: site.acme_challenge_type || "http",
-    dnsProvider: "alidns",
+    dnsProvider: site.dns_provider || "alidns",
     dnsProviderID: site.dns_provider_id ?? "",
     certificateProfileID: site.certificate_profile_id ?? "",
     enableWS: false,
@@ -158,7 +159,17 @@ export function formValuesFromSite(site: ProxySite, clone: boolean): SiteFormVal
   };
 }
 
-export function payloadFromForm(values: SiteFormValues, forceDisabled = false): ProxySitePayload {
+export function payloadFromForm(
+  values: SiteFormValues,
+  forceDisabled = false,
+  providers: Pick<DNSProvider, "id" | "provider_type">[] = [],
+  profiles: Pick<CertificateProfile, "id" | "dns_provider_id">[] = []
+): ProxySitePayload {
+  const providerID =
+    values.certificateType === "wildcard"
+      ? profiles.find((profile) => profile.id === values.certificateProfileID)?.dns_provider_id
+      : values.dnsProviderID;
+  const provider = providers.find((item) => item.id === providerID);
   return {
     name: "",
     description: values.description.trim(),
@@ -181,7 +192,7 @@ export function payloadFromForm(values: SiteFormValues, forceDisabled = false): 
     certificate_type: values.certificateType,
     certificate_domain: values.certificateDomain.trim(),
     acme_challenge_type: values.certificateType === "wildcard" ? "dns" : values.acmeChallengeType,
-    dns_provider: values.dnsProvider,
+    dns_provider: provider?.provider_type ?? values.dnsProvider,
     dns_provider_id:
       values.certificateType === "single" && values.acmeChallengeType === "dns"
         ? values.dnsProviderID || undefined

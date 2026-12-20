@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "re
 import { Plus, Save, Trash2 } from "lucide-react";
 
 import type { CertificateProfile, CertificateProfilePayload } from "@/api/certificates";
-import type { DNSProvider, DNSProviderPayload } from "@/api/dns-providers";
+import { dnsProviderNames, type DNSProvider, type DNSProviderPayload } from "@/api/dns-providers";
 import { DNSProviderDialog } from "@/components/dns-provider-dialog";
 import { DialogError } from "@/components/dialog-error";
 import { Button } from "@/components/ui/button";
@@ -199,7 +199,7 @@ export function CertificateDialog({
                       <SelectGroup>
                         {enabledProviders.map((provider) => (
                           <SelectItem key={provider.id} value={provider.id}>
-                            {provider.name} · 阿里云
+                            {provider.name} · {dnsProviderNames[provider.provider_type]}
                           </SelectItem>
                         ))}
                       </SelectGroup>

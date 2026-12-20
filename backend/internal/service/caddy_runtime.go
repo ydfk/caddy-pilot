@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 )
@@ -32,8 +33,11 @@ func inspectCaddyBinary(ctx context.Context, path string) (CaddyRuntimeInfo, err
 	if err != nil {
 		return CaddyRuntimeInfo{}, fmt.Errorf("检查 Caddy 模块失败: %w", err)
 	}
-	if !strings.Contains(string(modules), "dns.providers.alidns") {
-		return CaddyRuntimeInfo{}, fmt.Errorf("Caddy 缺少阿里云 DNS 模块 dns.providers.alidns")
+	installed := strings.Fields(string(modules))
+	for _, module := range []string{"dns.providers.alidns", "dns.providers.cloudflare"} {
+		if !slices.Contains(installed, module) {
+			return CaddyRuntimeInfo{}, fmt.Errorf("Caddy 缺少 DNS 模块 %s", module)
+		}
 	}
 	return CaddyRuntimeInfo{BinaryPath: path, Version: normalizeVersion(fields[0])}, nil
 }

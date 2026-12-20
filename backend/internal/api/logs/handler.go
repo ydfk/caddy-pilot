@@ -135,7 +135,7 @@ func sanitizeLogValue(value any) any {
 
 func sensitiveLogKey(key string) bool {
 	normalized := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(key, "_", ""), "-", ""))
-	for _, fragment := range []string{"accesskey", "secret", "securitytoken", "signature", "authorization", "authheader"} {
+	for _, fragment := range []string{"accesskey", "secret", "securitytoken", "apitoken", "signature", "authorization", "authheader"} {
 		if strings.Contains(normalized, fragment) {
 			return true
 		}
