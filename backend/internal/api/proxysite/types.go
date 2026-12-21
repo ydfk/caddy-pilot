@@ -27,7 +27,7 @@ type SitePayload struct {
 	UpstreamTLSInsecureSkipVerify bool              `json:"upstream_tls_insecure_skip_verify" doc:"跳过 HTTPS 上游证书校验"`
 	EnableHTTPS                   bool              `json:"enable_https" doc:"启用 HTTPS"`
 	ForceHTTPS                    bool              `json:"force_https" doc:"强制 HTTPS"`
-	CertificateType               string            `json:"certificate_type" enum:"single,wildcard" doc:"证书类型"`
+	CertificateType               string            `json:"certificate_type" enum:"single,wildcard,file" doc:"证书类型"`
 	CertificateDomain             string            `json:"certificate_domain" doc:"通配符证书域名"`
 	ACMEChallengeType             string            `json:"acme_challenge_type" enum:"http,dns" doc:"ACME 验证方式"`
 	DNSProvider                   string            `json:"dns_provider,omitempty" enum:"alidns,cloudflare" doc:"DNS-01 服务商"`
@@ -42,8 +42,11 @@ type SitePayload struct {
 	BasicAuthUsers                map[string]string `json:"basic_auth_users" doc:"Basic Auth 用户及密码哈希"`
 	BasicAuthCredentialIDs        []uuid.UUID       `json:"basic_auth_credential_ids" doc:"引用的密码本条目"`
 	AllowedIPs                    []string          `json:"allowed_ips" doc:"允许访问的 IP 或网段"`
-	AdvancedJSON                  string            `json:"advanced_json" doc:"暂存的高级 JSON"`
-	Enabled                       bool              `json:"enabled" doc:"站点是否启用"`
+
+	ProxyOptions model.ProxyOptions `json:"proxy_options,omitempty"`
+
+	AdvancedJSON string `json:"advanced_json" doc:"暂存的高级 JSON"`
+	Enabled      bool   `json:"enabled" doc:"站点是否启用"`
 }
 
 type SiteInput struct {
@@ -109,10 +112,13 @@ type SiteResponse struct {
 	BasicAuthUsers                map[string]string `json:"basic_auth_users"`
 	BasicAuthCredentialIDs        []uuid.UUID       `json:"basic_auth_credential_ids"`
 	AllowedIPs                    []string          `json:"allowed_ips"`
-	AdvancedJSON                  string            `json:"advanced_json"`
-	Enabled                       bool              `json:"enabled"`
-	CreatedAt                     time.Time         `json:"created_at"`
-	UpdatedAt                     time.Time         `json:"updated_at"`
+
+	ProxyOptions model.ProxyOptions `json:"proxy_options,omitempty"`
+
+	AdvancedJSON string    `json:"advanced_json"`
+	Enabled      bool      `json:"enabled"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 type SiteOutput struct {
@@ -194,6 +200,7 @@ func newSiteResponse(site model.ProxySite) (SiteResponse, error) {
 		EnableWS:                      site.EnableWS,
 		BasicAuthEnabled:              site.BasicAuthEnabled,
 		BasicAuthUsers:                map[string]string{},
+		ProxyOptions:                  site.ProxyOptions,
 		AdvancedJSON:                  site.AdvancedJSON,
 		Enabled:                       site.Enabled,
 		CreatedAt:                     site.CreatedAt,

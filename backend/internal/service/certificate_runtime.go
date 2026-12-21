@@ -112,18 +112,43 @@ func appendUniqueCertificates(certificates []IssuedCertificate, values ...Issued
 	return certificates
 }
 
-func MatchIssuedCertificates(subjects []string, certificates []IssuedCertificate) []IssuedCertificate {
-	wanted := make(map[string]struct{}, len(subjects))
-	for _, subject := range subjects {
-		wanted[strings.ToLower(subject)] = struct{}{}
-	}
-	matched := make([]IssuedCertificate, 0)
-	for _, certificate := range certificates {
+func normalizedSubject(subject string) string {
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(subject), "."))
+}
+
+// 每个域名只使用有效期最晚的证书，避免续签前的历史文件影响判断。
+func bestCertificates(certificates []IssuedCertificate) map[string]int {
+	best := make(map[string]int)
+	for index, certificate := range certificates {
 		for _, subject := range certificate.Subjects {
-			if _, ok := wanted[strings.ToLower(subject)]; ok {
-				matched = append(matched, certificate)
-				break
+			key := normalizedSubject(subject)
+			current, exists := best[key]
+			if !exists || newerCertificate(certificate, certificates[current]) {
+				best[key] = index
 			}
+		}
+	}
+	return best
+}
+
+func newerCertificate(candidate, current IssuedCertificate) bool {
+	if candidate.Status != current.Status {
+		return candidate.Status == "valid" || current.Status == "expired"
+	}
+	if candidate.ExpiresAt.Equal(current.ExpiresAt) {
+		return candidate.IssuedAt.After(current.IssuedAt)
+	}
+	return candidate.ExpiresAt.After(current.ExpiresAt)
+}
+
+func MatchIssuedCertificates(subjects []string, certificates []IssuedCertificate) []IssuedCertificate {
+	best := bestCertificates(certificates)
+	selected := make(map[int]bool)
+	matched := make([]IssuedCertificate, 0)
+	for _, subject := range subjects {
+		if index, ok := best[normalizedSubject(subject)]; ok && !selected[index] {
+			matched = append(matched, certificates[index])
+			selected[index] = true
 		}
 	}
 	return matched

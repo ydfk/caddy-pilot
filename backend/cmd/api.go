@@ -1,6 +1,8 @@
 package main
 
 import (
+	"strings"
+
 	"go-fiber-starter/internal/api/auth"
 	"go-fiber-starter/internal/api/basicauth"
 	"go-fiber-starter/internal/api/caddy"
@@ -11,6 +13,7 @@ import (
 	"go-fiber-starter/internal/api/logs"
 	"go-fiber-starter/internal/api/proxysite"
 	"go-fiber-starter/internal/api/systeminfo"
+	"go-fiber-starter/internal/service"
 	"go-fiber-starter/pkg/logger"
 	buildversion "go-fiber-starter/pkg/version"
 
@@ -20,10 +23,20 @@ import (
 	"github.com/gofiber/fiber/v3/middleware/cors"
 	fiberLogger "github.com/gofiber/fiber/v3/middleware/logger"
 	"github.com/gofiber/fiber/v3/middleware/recover"
+	"github.com/valyala/fasthttp"
 )
 
 func newApp() *fiber.App {
-	app := fiber.New()
+	// 文件本身仍限制为 128 MiB，额外空间仅供 multipart 边界和表单头使用。
+	const uploadBodyLimit = service.MaxCaddyUploadSize + (1 << 20)
+	app := fiber.New(fiber.Config{BodyLimit: uploadBodyLimit})
+	app.Server().HeaderReceived = func(header *fasthttp.RequestHeader) fasthttp.RequestConfig {
+		path, _, _ := strings.Cut(string(header.RequestURI()), "?")
+		if header.IsPost() && path == caddy.UploadPath {
+			return fasthttp.RequestConfig{MaxRequestBodySize: uploadBodyLimit}
+		}
+		return fasthttp.RequestConfig{MaxRequestBodySize: fiber.DefaultBodyLimit}
+	}
 	app.Use(recover.New())
 	app.Use(cors.New())
 	app.Use(fiberLogger.New(fiberLogger.Config{

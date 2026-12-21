@@ -70,7 +70,8 @@ export function NginxImportDialog({ trigger, onImport, onImported }: Props) {
         <DialogHeader>
           <DialogTitle>导入 Nginx 配置</DialogTitle>
           <DialogDescription>
-            识别 server_name、listen、proxy_pass、upstream 和 HTTPS 跳转；导入后默认停用。
+            识别 server_name、listen、proxy_pass、upstream 和 HTTPS 跳转，导入后默认停用。
+            可迁移常用请求头、404 前缀、超时和证书路径。Basic Auth 需重新绑定密码本账号。
           </DialogDescription>
         </DialogHeader>
         <FieldGroup className="py-4">

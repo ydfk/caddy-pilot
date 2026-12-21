@@ -19,6 +19,10 @@ type fakeCaddyAdmin struct {
 	loadErr error
 }
 
+func (fake *fakeCaddyAdmin) ValidateConfig(_ context.Context, payload []byte) error {
+	return ValidateCaddyJSON(payload)
+}
+
 func (fake *fakeCaddyAdmin) GetConfig(context.Context) ([]byte, error) {
 	return fake.loaded, nil
 }

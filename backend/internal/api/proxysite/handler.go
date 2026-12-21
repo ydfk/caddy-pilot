@@ -58,10 +58,10 @@ func Create(ctx context.Context, input *SiteInput) (*SiteOutput, error) {
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	if err := validateCustomSite(ctx, site); err != nil {
+	if err := validateSiteForSave(ctx, site); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	if err := db.DB.Create(&site).Error; err != nil {
+	if err := createSites(ctx, &site); err != nil {
 		return nil, huma.Error500InternalServerError("创建代理站点失败", err)
 	}
 	return outputOrServerError(site)
@@ -84,7 +84,7 @@ func Update(ctx context.Context, input *UpdateSiteInput) (*SiteOutput, error) {
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	if err := validateCustomSite(ctx, updated); err != nil {
+	if err := validateSiteForSave(ctx, updated); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	updated.Id = site.Id
@@ -130,10 +130,10 @@ func Clone(ctx context.Context, input *CloneSiteInput) (*SiteOutput, error) {
 	if site.Name == "" {
 		return nil, huma.Error400BadRequest("站点名称不能为空")
 	}
-	if err := validateCustomSite(ctx, site); err != nil {
+	if err := validateSiteForSave(ctx, site); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	if err := db.DB.Create(&site).Error; err != nil {
+	if err := createSites(ctx, &site); err != nil {
 		return nil, huma.Error500InternalServerError("克隆代理站点失败")
 	}
 	return outputOrServerError(site)
@@ -186,9 +186,10 @@ func previewSite(ctx context.Context, site model.ProxySite) (*PreviewOutput, err
 	return &PreviewOutput{Body: PreviewResponse{CaddyJSON: payload, Caddyfile: string(caddyfile)}}, nil
 }
 
-func validateCustomSite(ctx context.Context, site model.ProxySite) error {
+func validateSiteForSave(ctx context.Context, site model.ProxySite) error {
 	if site.ConfigMode != "custom" {
-		return nil
+		// 只校验引用，避免将密码哈希写回站点。
+		return service.ResolveBasicAuthCredentials(ctx, db.DB, []model.ProxySite{site})
 	}
 	site.Enabled = true
 	payload, err := caddygen.Generate([]model.ProxySite{site})
@@ -198,10 +199,15 @@ func validateCustomSite(ctx context.Context, site model.ProxySite) error {
 	return validateCaddyConfig(ctx, payload)
 }
 
-func setEnabled(_ context.Context, input *SiteIDInput, enabled bool) (*SiteOutput, error) {
+func setEnabled(ctx context.Context, input *SiteIDInput, enabled bool) (*SiteOutput, error) {
 	site, err := findSite(input.ID)
 	if err != nil {
 		return nil, err
+	}
+	if enabled && site.BasicAuthEnabled {
+		if err := validateSiteForSave(ctx, site); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 	}
 	if err := db.DB.Model(&site).Update("enabled", enabled).Error; err != nil {
 		return nil, huma.Error500InternalServerError("更新代理站点状态失败", err)
@@ -232,6 +238,8 @@ func siteFromPayload(payload SitePayload) (model.ProxySite, error) {
 	customFormat := strings.TrimSpace(payload.CustomFormat)
 	customConfig := strings.TrimSpace(payload.CustomConfig)
 	customJSON := ""
+	domains := compactStrings(payload.Domains)
+	customHTTPS := true
 	if configMode == "custom" {
 		if customFormat != "json" && customFormat != "caddyfile" {
 			return model.ProxySite{}, errors.New("自定义配置格式无效")
@@ -250,18 +258,18 @@ func siteFromPayload(payload SitePayload) (model.ProxySite, error) {
 			if err != nil {
 				return model.ProxySite{}, err
 			}
-			route, err := firstAdaptedRoute(adapted)
+			customJSON, domains, customHTTPS, err = caddygen.ParseSiteCaddyfile(adapted)
 			if err != nil {
 				return model.ProxySite{}, err
 			}
-			routeJSON, _ := json.Marshal(route)
-			customJSON = string(routeJSON)
 		}
 	}
-	domains := compactStrings(payload.Domains)
 	upstreams := compactStrings(payload.Upstreams)
 	if configMode == "custom" {
 		name := strings.TrimSpace(payload.Name)
+		if name == "" && len(domains) > 0 {
+			name = domains[0]
+		}
 		if name == "" {
 			name = "自定义站点"
 		}
@@ -273,7 +281,7 @@ func siteFromPayload(payload SitePayload) (model.ProxySite, error) {
 			Name: name, Description: strings.TrimSpace(payload.Description), SiteType: "proxy",
 			ConfigMode: configMode, CustomFormat: customFormat, CustomConfig: customConfig, CustomJSON: customJSON,
 			Domains: encodedDomains, Upstreams: encodedUpstreams, APIPath: "/api/*", UpstreamType: "http",
-			EnableHTTPS: true, CertificateType: "single", ACMEChallengeType: "http", EnableGzip: true, EnableLog: true,
+			EnableHTTPS: customHTTPS, CertificateType: "single", ACMEChallengeType: "http", EnableGzip: true, EnableLog: true,
 			RequestHeaders: emptyObject, ResponseHeaders: emptyObject, BasicAuthUsers: emptyObject,
 			BasicAuthCredentialIDs: emptyList, AllowedIPs: emptyList, Enabled: payload.Enabled,
 		}, nil
@@ -303,21 +311,35 @@ func siteFromPayload(payload SitePayload) (model.ProxySite, error) {
 	certificateType := defaultString(strings.TrimSpace(payload.CertificateType), "single")
 	challengeType := defaultString(strings.TrimSpace(payload.ACMEChallengeType), "http")
 	certificateDomain := strings.TrimSpace(payload.CertificateDomain)
-	if certificateType != "single" && certificateType != "wildcard" {
+	if certificateType != "single" && certificateType != "wildcard" && certificateType != "file" {
 		return model.ProxySite{}, errors.New("不支持的证书类型")
 	}
 	if challengeType != "http" && challengeType != "dns" {
 		return model.ProxySite{}, errors.New("不支持的 ACME 验证方式")
 	}
+	if err := payload.ProxyOptions.Validate(certificateType == "file"); err != nil {
+		return model.ProxySite{}, err
+	}
+	if certificateType == "file" {
+		challengeType = "http"
+		payload.CertificateProfileID = nil
+		payload.DNSProviderID = nil
+	}
 	providerID := payload.DNSProviderID
-	if certificateType == "wildcard" {
-		challengeType = "dns"
-		if payload.CertificateProfileID == nil {
-			return model.ProxySite{}, errors.New("通配符证书必须选择系统证书配置")
-		}
+	if certificateType == "wildcard" && payload.CertificateProfileID == nil {
+		return model.ProxySite{}, errors.New("通配符证书必须选择系统证书配置")
+	}
+	if payload.CertificateProfileID != nil {
 		var profile certificateModel.CertificateProfile
-		if err := db.DB.Where("id = ? AND certificate_type = ? AND enabled = ?", *payload.CertificateProfileID, "wildcard", true).First(&profile).Error; err != nil {
-			return model.ProxySite{}, errors.New("选择的通配符证书不存在或未启用")
+		if err := db.DB.Where("id = ? AND certificate_type = ? AND enabled = ?", *payload.CertificateProfileID, certificateType, true).First(&profile).Error; err != nil {
+			return model.ProxySite{}, errors.New("所选证书配置不存在、类型不匹配或未启用")
+		}
+		if err := service.CheckCertificateDomains(profile, domains); err != nil {
+			return model.ProxySite{}, err
+		}
+		challengeType = profile.ChallengeType
+		if certificateType == "wildcard" {
+			challengeType = "dns"
 		}
 		providerID = profile.DNSProviderID
 		payload.DNSProviderID = nil
@@ -382,30 +404,10 @@ func siteFromPayload(payload SitePayload) (model.ProxySite, error) {
 		BasicAuthUsers:                basicAuthUsers,
 		BasicAuthCredentialIDs:        basicAuthCredentialIDs,
 		AllowedIPs:                    allowedIPs,
+		ProxyOptions:                  payload.ProxyOptions,
 		AdvancedJSON:                  strings.TrimSpace(payload.AdvancedJSON),
 		Enabled:                       payload.Enabled,
 	}, nil
-}
-
-func firstAdaptedRoute(payload []byte) (map[string]any, error) {
-	var config struct {
-		Apps struct {
-			HTTP struct {
-				Servers map[string]struct {
-					Routes []map[string]any `json:"routes"`
-				} `json:"servers"`
-			} `json:"http"`
-		} `json:"apps"`
-	}
-	if err := json.Unmarshal(payload, &config); err != nil {
-		return nil, errors.New("解析 Caddyfile 适配结果失败")
-	}
-	for _, server := range config.Apps.HTTP.Servers {
-		if len(server.Routes) > 0 {
-			return server.Routes[0], nil
-		}
-	}
-	return nil, errors.New("Caddyfile 中没有可用的站点路由")
 }
 
 func validUpstreamType(value string) bool {

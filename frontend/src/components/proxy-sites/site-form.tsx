@@ -26,6 +26,7 @@ import { SiteModeOptions } from "./site-mode-options";
 import { UpstreamOptions, UpstreamTLSOptions } from "./upstream-options";
 import { CredentialSelector } from "./credential-selector";
 import { CertificateOptions } from "./certificate-options";
+import { ProxyRules } from "./proxy-rules";
 import { StringListField } from "./string-list-field";
 import { ConfigModeEditor } from "./config-mode-editor";
 
@@ -78,7 +79,13 @@ export function SiteForm({
     : "先完成核心配置，其余选项按需调整。保存不会自动发布。";
 
   useEffect(() => {
-    if (mode === "edit" || !enableHTTPS) return;
+    if (
+      mode === "edit" ||
+      !enableHTTPS ||
+      form.getFieldState("certificateType").isDirty ||
+      ["profile", "file"].includes(form.getValues("certificateType"))
+    )
+      return;
     const profile = matchingWildcardProfile(domainKey.split("|"), certificates);
     if (!profile) {
       form.setValue("certificateType", "single");
@@ -161,8 +168,10 @@ export function SiteForm({
               ) : null}
 
               <SiteCoreOptions control={form.control} cloneMode={cloneMode} />
+              <ProxyRules form={form} />
               {enableHTTPS ? (
                 <CertificateOptions
+                  onTypeChange={() => form.setValue("certificateProfileID", "")}
                   control={form.control}
                   errors={errors}
                   certificateType={certificateType}
@@ -171,6 +180,11 @@ export function SiteForm({
                   providers={dnsProviders}
                   onCreateCertificate={async (payload) => {
                     const created = await onCreateCertificate(payload);
+                    form.setValue(
+                      "certificateType",
+                      created.certificate_type === "single" ? "profile" : "wildcard",
+                      { shouldDirty: true }
+                    );
                     form.setValue("certificateProfileID", created.id, { shouldValidate: true });
                     return created;
                   }}
@@ -229,18 +243,21 @@ export function SiteForm({
                     )}
                   />
                   {basicAuthEnabled ? (
-                    <Controller
-                      control={form.control}
-                      name="basicAuthCredentialIDs"
-                      render={({ field }) => (
-                        <CredentialSelector
-                          credentials={credentials}
-                          selected={field.value}
-                          onChange={field.onChange}
-                          onCreate={onCreateCredential}
-                        />
-                      )}
-                    />
+                    <>
+                      <Controller
+                        control={form.control}
+                        name="basicAuthCredentialIDs"
+                        render={({ field }) => (
+                          <CredentialSelector
+                            credentials={credentials}
+                            selected={field.value}
+                            onChange={field.onChange}
+                            onCreate={onCreateCredential}
+                          />
+                        )}
+                      />
+                      <FieldError>{errors.basicAuthCredentialIDs?.message}</FieldError>
+                    </>
                   ) : null}
                 </FieldGroup>
               </CardContent>
@@ -250,7 +267,7 @@ export function SiteForm({
           <Card>
             <Accordion type="single" collapsible>
               <AccordionItem value="advanced" className="border-0 px-6">
-                <AccordionTrigger>高级配置 · Header 与扩展 JSON</AccordionTrigger>
+                <AccordionTrigger>高级配置 · 请求头与响应头</AccordionTrigger>
                 <AccordionContent>
                   <FieldGroup>
                     <div className="grid gap-4 md:grid-cols-2">
@@ -267,13 +284,6 @@ export function SiteForm({
                         register={form.register("responseHeaders")}
                       />
                     </div>
-                    <JSONField
-                      id="advancedJSON"
-                      label="扩展 JSON"
-                      error={errors.advancedJSON?.message}
-                      register={form.register("advancedJSON")}
-                    />
-                    <FieldDescription>扩展 JSON 当前仅保存，不合并到生成配置。</FieldDescription>
                   </FieldGroup>
                 </AccordionContent>
               </AccordionItem>

@@ -37,7 +37,7 @@ func TestGenerateCaddyfileMarksAdvancedJSONAsReadOnly(t *testing.T) {
 		AdvancedJSON: `{"custom":true}`, Enabled: true,
 	}
 	payload, err := GenerateCaddyfile([]proxysite.ProxySite{site})
-	if err != nil || !strings.Contains(string(payload), "仅能在 JSON 视图中完整表达") {
+	if err != nil || !strings.Contains(string(payload), "仅保留原文，不参与生成") {
 		t.Fatalf("高级 JSON 提示缺失: %v\n%s", err, payload)
 	}
 }

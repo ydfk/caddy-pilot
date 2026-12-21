@@ -1,3 +1,4 @@
+import { afterDNSReady } from "./dns-providers";
 import { apiRequest } from "./client";
 
 export type CaddyStatus = { online: boolean; error_message?: string };
@@ -88,9 +89,11 @@ export const previewCaddyfile = () =>
 export const validateCaddyConfig = () =>
   apiRequest<{ valid: boolean }>("/api/caddy/validate", { method: "POST" });
 export const publishCaddyConfig = (reason = "手动发布") =>
-  apiRequest<{ id: number; version: number; status: string; reason: string }>(
-    "/api/caddy/publish",
-    { method: "POST", body: JSON.stringify({ reason }) }
+  afterDNSReady(() =>
+    apiRequest<{ id: number; version: number; status: string; reason: string }>(
+      "/api/caddy/publish",
+      { method: "POST", body: JSON.stringify({ reason }) }
+    )
   );
 export const getCurrentCaddyConfig = () =>
   apiRequest<CaddyJSONResponse>("/api/caddy/current-config");

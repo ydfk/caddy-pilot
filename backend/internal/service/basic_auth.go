@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
+	"go-fiber-starter/internal/caddygen"
 	"go-fiber-starter/internal/model/basicauth"
 	"go-fiber-starter/internal/model/proxysite"
 
@@ -22,6 +24,9 @@ func ResolveBasicAuthCredentials(ctx context.Context, database *gorm.DB, sites [
 			return fmt.Errorf("解析站点 %s 的密码引用失败: %w", sites[index].Name, err)
 		}
 		if len(ids) == 0 {
+			if _, err := caddygen.BasicAuthUsers(sites[index]); err != nil {
+				return fmt.Errorf("站点 %s: %w", sites[index].Name, err)
+			}
 			continue
 		}
 		var credentials []basicauth.Credential
@@ -33,6 +38,9 @@ func ResolveBasicAuthCredentials(ctx context.Context, database *gorm.DB, sites [
 		}
 		users := make(map[string]string, len(credentials))
 		for _, credential := range credentials {
+			if strings.TrimSpace(credential.Username) == "" || strings.TrimSpace(credential.PasswordHash) == "" {
+				return fmt.Errorf("站点 %s 引用了不完整的密码条目", sites[index].Name)
+			}
 			if _, exists := users[credential.Username]; exists {
 				return fmt.Errorf("站点 %s 选择了重复用户名 %s", sites[index].Name, credential.Username)
 			}

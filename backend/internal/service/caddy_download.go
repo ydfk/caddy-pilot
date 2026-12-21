@@ -135,6 +135,7 @@ func (installer *CaddyInstaller) downloadAttempt(ctx context.Context, version, p
 		},
 	}
 	written, copyErr := io.Copy(file, io.LimitReader(reader, MaxCaddyUploadSize-downloaded+1))
+	reader.report(reader.downloaded, reader.total)
 	closeErr := file.Close()
 	current := downloaded + written
 	if current > MaxCaddyUploadSize {
@@ -268,6 +269,7 @@ func waitForRetry(ctx context.Context, delay time.Duration) error {
 }
 
 type downloadProgressReader struct {
+	lastReport time.Time
 	reader     io.Reader
 	downloaded int64
 	total      int64
@@ -277,6 +279,9 @@ type downloadProgressReader struct {
 func (reader *downloadProgressReader) Read(payload []byte) (int, error) {
 	count, err := reader.reader.Read(payload)
 	reader.downloaded += int64(count)
-	reader.report(reader.downloaded, reader.total)
+	if count > 0 && time.Since(reader.lastReport) >= 250*time.Millisecond {
+		reader.report(reader.downloaded, reader.total)
+		reader.lastReport = time.Now()
+	}
 	return count, err
 }

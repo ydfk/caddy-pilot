@@ -5,6 +5,7 @@ import type { CertificateProfile, CertificateProfilePayload } from "@/api/certif
 import { dnsProviderNames, type DNSProvider, type DNSProviderPayload } from "@/api/dns-providers";
 import { CertificateDialog } from "@/components/certificate-dialog";
 import { DNSProviderDialog } from "@/components/dns-provider-dialog";
+import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import {
@@ -18,6 +19,7 @@ import {
 import type { SiteFormValues } from "./site-form-data";
 
 type Props = {
+  onTypeChange: () => void;
   control: Control<SiteFormValues>;
   errors: FieldErrors<SiteFormValues>;
   certificateType: SiteFormValues["certificateType"];
@@ -29,6 +31,7 @@ type Props = {
 };
 
 export function CertificateOptions({
+  onTypeChange,
   control,
   errors,
   certificateType,
@@ -38,8 +41,10 @@ export function CertificateOptions({
   onCreateCertificate,
   onCreateDNSProvider,
 }: Props) {
-  const wildcardProfiles = profiles.filter(
-    (profile) => profile.enabled && profile.certificate_type === "wildcard"
+  const availableProfiles = profiles.filter(
+    (profile) =>
+      profile.enabled &&
+      profile.certificate_type === (certificateType === "profile" ? "single" : "wildcard")
   );
   const enabledProviders = providers.filter((provider) => provider.enabled);
 
@@ -51,13 +56,21 @@ export function CertificateOptions({
         render={({ field }) => (
           <Field>
             <FieldLabel>证书类型</FieldLabel>
-            <Select value={field.value} onValueChange={field.onChange}>
+            <Select
+              value={field.value}
+              onValueChange={(value) => {
+                if (value !== field.value) onTypeChange();
+                field.onChange(value);
+              }}
+            >
               <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 <SelectGroup>
-                  <SelectItem value="single">域名证书</SelectItem>
+                  <SelectItem value="single">自动申请域名证书</SelectItem>
+                  <SelectItem value="profile">引用域名证书</SelectItem>
+                  <SelectItem value="file">证书与私钥文件</SelectItem>
                   <SelectItem value="wildcard">通配符证书</SelectItem>
                 </SelectGroup>
               </SelectContent>
@@ -66,7 +79,35 @@ export function CertificateOptions({
         )}
       />
 
-      {certificateType === "single" ? (
+      {certificateType === "file" ? (
+        <div className="grid gap-3 md:col-span-2 md:grid-cols-2">
+          {(["certificateFile", "keyFile"] as const).map((name) => (
+            <Controller
+              key={name}
+              control={control}
+              name={name}
+              render={({ field }) => (
+                <Field>
+                  <FieldLabel htmlFor={name}>
+                    {name === "certificateFile" ? "证书链文件" : "私钥文件"}
+                  </FieldLabel>
+                  <Input
+                    id={name}
+                    {...field}
+                    placeholder={
+                      name === "certificateFile" ? "/certs/fullchain.pem" : "/certs/privkey.pem"
+                    }
+                  />
+                  <FieldError errors={[errors[name]]} />
+                </Field>
+              )}
+            />
+          ))}
+          <FieldDescription className="md:col-span-2">
+            填写 Caddy 运行环境中的路径。使用容器时请先挂载文件，不要粘贴私钥内容。
+          </FieldDescription>
+        </div>
+      ) : certificateType === "single" ? (
         <Controller
           control={control}
           name="acmeChallengeType"
@@ -93,15 +134,15 @@ export function CertificateOptions({
           name="certificateProfileID"
           render={({ field }) => (
             <Field data-invalid={Boolean(errors.certificateProfileID) || undefined}>
-              <FieldLabel>通配符证书</FieldLabel>
-              {wildcardProfiles.length ? (
+              <FieldLabel>系统证书配置</FieldLabel>
+              {availableProfiles.length ? (
                 <Select value={field.value} onValueChange={field.onChange}>
                   <SelectTrigger aria-invalid={Boolean(errors.certificateProfileID)}>
                     <SelectValue placeholder="选择系统证书" />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectGroup>
-                      {wildcardProfiles.map((profile) => (
+                      {availableProfiles.map((profile) => (
                         <SelectItem key={profile.id} value={profile.id}>
                           {profile.name}
                         </SelectItem>
@@ -110,7 +151,7 @@ export function CertificateOptions({
                   </SelectContent>
                 </Select>
               ) : (
-                <FieldDescription>系统中还没有通配符证书配置。</FieldDescription>
+                <FieldDescription>没有可用的同类型证书。</FieldDescription>
               )}
               <CertificateDialog
                 providers={providers}

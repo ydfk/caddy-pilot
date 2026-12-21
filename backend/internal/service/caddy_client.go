@@ -14,6 +14,7 @@ import (
 const DefaultCaddyAdminAPI = "http://127.0.0.1:2019"
 
 type CaddyAdmin interface {
+	ValidateConfig(context.Context, []byte) error
 	GetConfig(context.Context) ([]byte, error)
 	LoadConfig(context.Context, []byte) error
 	GetStatus(context.Context) error
@@ -22,6 +23,25 @@ type CaddyAdmin interface {
 type CaddyClient struct {
 	AdminAPI   string
 	HTTPClient *http.Client
+}
+
+// 托管时统一走管理器，使发布与回滚共用进程锁和活动配置持久化逻辑。
+func ActiveCaddyAdmin() CaddyAdmin {
+	if manager := ManagedCaddy(); manager != nil {
+		return manager
+	}
+	return NewCaddyClient()
+}
+
+func (client *CaddyClient) ValidateConfig(ctx context.Context, payload []byte) error {
+	if err := ValidateCaddyJSON(payload); err != nil {
+		return err
+	}
+	return ValidateCaddyConfig(ctx, payload)
+}
+
+func (manager *CaddyManager) ValidateConfig(ctx context.Context, payload []byte) error {
+	return manager.Admin.ValidateConfig(ctx, payload)
 }
 
 func NewCaddyClient() *CaddyClient {

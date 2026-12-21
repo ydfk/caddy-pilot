@@ -74,6 +74,11 @@ export function ConfigManagement({
   }
 
   const drifted = status.state === "runtime_drift";
+  const driftMessage = status.runtime_in_sync
+    ? "运行配置与磁盘上的活动配置不一致"
+    : status.active_version
+      ? `正在运行历史版本 v${status.active_version}，最新成功版本为 v${status.latest_version}`
+      : "当前运行配置与已发布版本均不匹配";
   return (
     <Card className="overflow-hidden border-primary/20">
       <CardHeader className="border-b bg-primary/[0.035]">
@@ -107,7 +112,7 @@ export function ConfigManagement({
             <div className="flex gap-2 text-sm">
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600" />
               <div>
-                <p className="font-medium">Caddy 当前 JSON 与持久化版本不一致</p>
+                <p className="font-medium">{driftMessage}</p>
                 <p className="text-xs text-muted-foreground">
                   重新应用最近成功版本可恢复受管状态。
                 </p>
@@ -124,6 +129,11 @@ export function ConfigManagement({
           </div>
         </CardContent>
       ) : null}
+      {status.dirty && status.error_message && status.state !== "offline" && (
+        <CardContent role="alert" className="pt-4 text-sm text-destructive">
+          {status.error_message}
+        </CardContent>
+      )}
       <DeploymentPipeline dirty={status.dirty} onPublished={onChanged} />
       <ConfigHistory
         refreshKey={refreshKey}

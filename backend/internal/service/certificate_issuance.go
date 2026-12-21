@@ -36,18 +36,35 @@ func EvaluateCertificateIssuance(
 	if activeUsageCount == 0 {
 		return CertificateIssuanceStatus{State: "pending_publish", Message: "引用该证书的站点尚未启用"}
 	}
-	if len(issued) > 0 {
-		state := "issued"
-		message := "证书已签发"
-		for _, certificate := range issued {
-			if certificate.Status == "expired" {
-				return CertificateIssuanceStatus{State: "expired", Message: "证书已过期"}
-			}
-			if certificate.Status == "expiring" {
-				state, message = "expiring", "证书即将到期，Caddy 将按策略续期"
+	best := bestCertificates(issued)
+	var uncovered []string
+	var expired, expiring bool
+	for _, subject := range subjects {
+		index, found := best[normalizedSubject(subject)]
+		switch {
+		case !found:
+			uncovered = append(uncovered, subject)
+		case issued[index].Status == "expired":
+			expired = true
+			uncovered = append(uncovered, subject)
+		case issued[index].Status == "expiring":
+			expiring = true
+		}
+	}
+	if len(uncovered) < len(subjects) {
+		if len(uncovered) > 0 {
+			return CertificateIssuanceStatus{
+				State: "partial", Message: "以下域名缺少有效证书：" + strings.Join(uncovered, "、"),
+				LastError: MatchCertificateError(uncovered, errors),
 			}
 		}
-		return CertificateIssuanceStatus{State: state, Message: message}
+		if expiring {
+			return CertificateIssuanceStatus{State: "expiring", Message: "证书即将到期，Caddy 将按策略续期"}
+		}
+		return CertificateIssuanceStatus{State: "issued", Message: "证书已签发"}
+	}
+	if expired {
+		return CertificateIssuanceStatus{State: "expired", Message: "证书已过期"}
 	}
 	if !RuntimeConfigContainsSubjects(runtimeConfig, subjects) {
 		return CertificateIssuanceStatus{State: "pending_publish", Message: "站点修改尚未发布到当前 Caddy 配置"}

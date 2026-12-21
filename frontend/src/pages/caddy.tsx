@@ -37,19 +37,20 @@ export default function CaddyPage() {
   const [historyKey, setHistoryKey] = useState(0);
 
   const refresh = useCallback(async () => {
+    void getCaddyVersion()
+      .then(setVersion)
+      .catch(() => toast.error("远程版本检查失败，本地管理功能仍可使用"));
     const results = await Promise.allSettled([
       getCaddyStatus(),
-      getCaddyVersion(),
       getCaddySettings(),
       getCaddyChangeStatus(),
       getCaddyUpdateTask(),
     ]);
     if (results[0].status === "fulfilled") setStatus(results[0].value);
-    if (results[1].status === "fulfilled") setVersion(results[1].value);
-    if (results[2].status === "fulfilled") setSettings(results[2].value);
-    if (results[3].status === "fulfilled") setChangeStatus(results[3].value);
-    if (results[4].status === "fulfilled") {
-      const task = results[4].value;
+    if (results[1].status === "fulfilled") setSettings(results[1].value);
+    if (results[2].status === "fulfilled") setChangeStatus(results[2].value);
+    if (results[3].status === "fulfilled") {
+      const task = results[3].value;
       setUpdateTask(task);
       setUpdatingVersion(!["idle", "succeeded", "failed"].includes(task.status));
     }

@@ -12,11 +12,9 @@ import (
 	"gorm.io/gorm"
 )
 
-var newCaddyAdmin = func() service.CaddyAdmin { return service.NewCaddyClient() }
-
 func List(_ context.Context, _ *struct{}) (*VersionListOutput, error) {
 	var versions []model.ConfigVersion
-	if err := db.DB.Order("version DESC").Find(&versions).Error; err != nil {
+	if err := db.DB.Select("id", "version", "reason", "status", "published_at", "created_at").Order("version DESC").Find(&versions).Error; err != nil {
 		return nil, huma.Error500InternalServerError("查询配置版本失败")
 	}
 	output := &VersionListOutput{Body: make([]VersionSummary, 0, len(versions))}
@@ -35,7 +33,7 @@ func Get(_ context.Context, input *VersionIDInput) (*VersionOutput, error) {
 }
 
 func Rollback(ctx context.Context, input *VersionIDInput) (*VersionOutput, error) {
-	version, err := service.NewConfigService(db.DB, newCaddyAdmin()).Rollback(ctx, input.ID)
+	version, err := service.NewConfigService(db.DB, service.ActiveCaddyAdmin()).Rollback(ctx, input.ID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, huma.Error404NotFound("配置版本不存在")

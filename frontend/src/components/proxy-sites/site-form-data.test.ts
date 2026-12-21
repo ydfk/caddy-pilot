@@ -16,6 +16,24 @@ describe("代理站点表单转换", () => {
     expect(defaultSiteValues.enableLog).toBe(true);
   });
 
+  test("启用 Basic Auth 必须选择密码本账号", () => {
+    const values = { ...formValuesFromSite(sampleSite(), false), basicAuthEnabled: true };
+    const result = siteFormSchema.safeParse({ ...values, basicAuthCredentialIDs: [] });
+    expect(result.error?.issues.map((issue) => issue.path)).toContainEqual([
+      "basicAuthCredentialIDs",
+    ]);
+    expect(
+      siteFormSchema.safeParse({ ...values, basicAuthCredentialIDs: ["account"] }).success
+    ).toBe(true);
+  });
+
+  test("编辑保留原有 WebSocket 设置", () => {
+    for (const enabled of [true, false]) {
+      const values = formValuesFromSite({ ...sampleSite(), enable_ws: enabled }, false);
+      expect(payloadFromForm(values).enable_ws).toBe(enabled);
+    }
+  });
+
   test("克隆表单始终默认停用", () => {
     const values = formValuesFromSite(sampleSite(), true);
     expect(values.enabled).toBe(false);

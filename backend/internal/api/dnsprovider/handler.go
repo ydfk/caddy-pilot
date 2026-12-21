@@ -1,7 +1,6 @@
 package dnsprovider
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"regexp"
@@ -58,7 +57,7 @@ func Create(ctx context.Context, input *DNSProviderCreateInput) (*DNSProviderOut
 	}); err != nil {
 		return nil, huma.Error500InternalServerError("创建 DNS Provider 失败", err)
 	}
-	if err := service.ApplyDNSProviderRuntime(ctx, db.DB); err != nil {
+	if err := service.LoadDNSProviderEnvironment(ctx, db.DB); err != nil {
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
 	return &DNSProviderOutput{Body: responseFromModel(provider, config.AccessKeyID, config.RegionID)}, nil
@@ -73,6 +72,7 @@ func Update(ctx context.Context, input *DNSProviderUpdateInput) (*DNSProviderOut
 	if err != nil {
 		return nil, huma.Error500InternalServerError("解密 DNS Provider 失败")
 	}
+	oldConfig, wasEnabled := config, provider.Enabled
 	if input.Body.ProviderType != "" && input.Body.ProviderType != provider.ProviderType {
 		return nil, huma.Error400BadRequest("不能更改已有账号的 DNS 服务商")
 	}
@@ -86,6 +86,12 @@ func Update(ctx context.Context, input *DNSProviderUpdateInput) (*DNSProviderOut
 	}
 	provider.Name = strings.TrimSpace(input.Body.Name)
 	provider.Enabled = input.Body.Enabled
+	if config == oldConfig && wasEnabled == provider.Enabled {
+		if err := db.DB.WithContext(ctx).Model(&provider).Update("name", provider.Name).Error; err != nil {
+			return nil, huma.Error500InternalServerError("更新 DNS Provider 名称失败")
+		}
+		return &DNSProviderOutput{Body: responseFromModel(provider, config.AccessKeyID, config.RegionID)}, nil
+	}
 	provider.EncryptedConfig, err = service.EncryptDNSProviderConfig(config)
 	if err != nil {
 		return nil, huma.Error500InternalServerError("加密 DNS Provider 失败")
@@ -93,10 +99,12 @@ func Update(ctx context.Context, input *DNSProviderUpdateInput) (*DNSProviderOut
 	if err := db.DB.Save(&provider).Error; err != nil {
 		return nil, huma.Error500InternalServerError("更新 DNS Provider 失败", err)
 	}
-	if err := service.ApplyDNSProviderRuntime(ctx, db.DB); err != nil {
+	if err := service.ApplyDNSProviderRuntime(ctx, db.DB, provider); err != nil {
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
-	return &DNSProviderOutput{Body: responseFromModel(provider, config.AccessKeyID, config.RegionID)}, nil
+	response := responseFromModel(provider, config.AccessKeyID, config.RegionID)
+	response.RuntimePending = service.DNSRuntime().Pending
+	return &DNSProviderOutput{Body: response}, nil
 }
 
 func Delete(ctx context.Context, input *DNSProviderIDInput) (*struct{}, error) {
@@ -122,24 +130,24 @@ func Delete(ctx context.Context, input *DNSProviderIDInput) (*struct{}, error) {
 	if err := db.DB.Delete(&provider).Error; err != nil {
 		return nil, huma.Error500InternalServerError("删除 DNS Provider 失败", err)
 	}
-	if err := service.ApplyDNSProviderRuntime(ctx, db.DB); err != nil {
+	if err := service.LoadDNSProviderEnvironment(ctx, db.DB); err != nil {
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
 	return nil, nil
 }
 
-// Cloudflare 模块在启动时要求 Token 有效。草稿可能已解绑，但运行中的配置仍在使用它。
+// 草稿可能已解绑，但运行中的配置仍在使用该账号。
 func checkActiveProvider(ctx context.Context, provider model.DNSProvider) error {
 	manager := service.ManagedCaddy()
-	if provider.ProviderType != model.Cloudflare || manager == nil {
+	if manager == nil {
 		return nil
 	}
 	active, err := manager.GetConfig(ctx)
 	if err != nil {
 		return huma.Error500InternalServerError("检查 Caddy 当前 DNS Provider 引用失败")
 	}
-	if bytes.Contains(active, []byte("{env."+model.CloudflareTokenEnv(provider.Id)+"}")) {
-		return huma.Error400BadRequest("Caddy 仍在使用此 Cloudflare 账号，请先解除引用并发布配置")
+	if service.ReferencesDNSProvider(active, provider) {
+		return huma.Error400BadRequest("Caddy 仍在使用此 DNS 账号，请先解除引用并发布配置")
 	}
 	return nil
 }
@@ -183,7 +191,9 @@ func (fields DNSProviderFields) applyCredentials(config *service.DNSProviderConf
 		if config.AccessKeyID == "" || strings.TrimSpace(config.AccessKeySecret) == "" {
 			return huma.Error400BadRequest("请填写阿里云 AccessKey ID 和 AccessKey Secret")
 		}
-		config.RegionID = defaultRegion(fields.RegionID)
+		if fields.RegionID != "" || config.RegionID == "" {
+			config.RegionID = defaultRegion(fields.RegionID)
+		}
 	default:
 		return huma.Error400BadRequest("不支持的 DNS 服务商")
 	}

@@ -11,6 +11,20 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestBasicAuthRequiresUsers(t *testing.T) {
+	site := testSite(true, []string{"127.0.0.1:3000"})
+	site.BasicAuthEnabled = true
+	for _, users := range []string{"{}", `{"user":""}`, `{"":"hash"}`} {
+		site.BasicAuthUsers = users
+		if _, err := Generate([]proxysite.ProxySite{site}); err == nil {
+			t.Fatal("JSON 不应忽略空的 Basic Auth 账号")
+		}
+		if _, err := GenerateCaddyfile([]proxysite.ProxySite{site}); err == nil {
+			t.Fatal("Caddyfile 不应忽略空的 Basic Auth 账号")
+		}
+	}
+}
+
 func TestGenerateEmptySitesContainsManagementEntry(t *testing.T) {
 	payload, err := Generate(nil)
 	if err != nil {

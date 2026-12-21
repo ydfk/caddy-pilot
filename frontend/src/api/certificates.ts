@@ -17,6 +17,7 @@ export type CertificateProfile = {
     | "issuing"
     | "failed"
     | "issued"
+    | "partial"
     | "expiring"
     | "expired";
   issuance_message: string;

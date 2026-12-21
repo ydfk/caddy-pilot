@@ -17,7 +17,8 @@ func Generate(sites []proxysite.ProxySite) ([]byte, error) {
 	loggedDomains := make(map[string]struct{})
 	wildcardSubjects := make(map[string]struct{})
 	tlsPolicies := newTLSPolicyAccumulator()
-	for _, site := range sites {
+	var manualTLS customTLS
+	for index, site := range sites {
 		if !site.Enabled {
 			continue
 		}
@@ -28,6 +29,18 @@ func Generate(sites []proxysite.ProxySite) ([]byte, error) {
 			}
 			for _, domain := range domains {
 				loggedDomains[domain] = struct{}{}
+			}
+		}
+		if site.ConfigMode == "custom" && site.CustomFormat == "caddyfile" && site.CustomJSON != "" {
+			config, err := decodeSiteCaddyfile(site.CustomJSON)
+			if err != nil {
+				return nil, fmt.Errorf("解析站点 %q 适配结果失败: %w", site.Name, err)
+			}
+			if config != nil {
+				httpRoutes = append(httpRoutes, config.routesFor(":80")...)
+				httpsRoutes = append(httpsRoutes, config.routesFor(":443")...)
+				manualTLS.merge(*config, index)
+				continue
 			}
 		}
 		route, err := GenerateSiteRoute(site)
@@ -46,6 +59,17 @@ func Generate(sites []proxysite.ProxySite) ([]byte, error) {
 		}
 		if site.EnableHTTPS {
 			httpsRoutes = append(httpsRoutes, route)
+			if site.CertificateType == "file" {
+				domains, err := decodeStringList(site.Domains)
+				if err != nil {
+					return nil, err
+				}
+				if err := site.ProxyOptions.Validate(true); err != nil {
+					return nil, err
+				}
+				manualTLS.addFiles(domains, site.ProxyOptions.CertificateFile, site.ProxyOptions.KeyFile)
+				continue
+			}
 			policy, err := siteTLSPolicy(site)
 			if err != nil {
 				return nil, fmt.Errorf("生成站点 %q TLS 配置失败: %w", site.Name, err)
@@ -68,18 +92,30 @@ func Generate(sites []proxysite.ProxySite) ([]byte, error) {
 		servers["proxy-http"] = siteServer(":80", httpRoutes, loggedDomains)
 	}
 	if len(httpsRoutes) > 0 {
-		servers["proxy-https"] = siteServer(":443", httpsRoutes, loggedDomains)
+		httpsServer := siteServer(":443", httpsRoutes, loggedDomains)
+		httpsServer["tls_connection_policies"] = append(manualTLS.policies, map[string]any{})
+		servers["proxy-https"] = httpsServer
 	}
 	apps := map[string]any{"http": map[string]any{"servers": servers}}
-	if policies := tlsPolicies.Values(); len(policies) > 0 {
-		tlsApp := map[string]any{"automation": map[string]any{"policies": policies}}
+	if policies := tlsPolicies.Values(); len(policies) > 0 || len(manualTLS.files) > 0 {
+		tlsApp := map[string]any{}
+		if len(policies) > 0 {
+			tlsApp["automation"] = map[string]any{"policies": policies}
+		}
+		certificates := map[string]any{}
+		if len(manualTLS.files) > 0 {
+			certificates["load_files"] = manualTLS.files
+		}
 		if len(wildcardSubjects) > 0 {
 			subjects := make([]string, 0, len(wildcardSubjects))
 			for subject := range wildcardSubjects {
 				subjects = append(subjects, subject)
 			}
 			sort.Strings(subjects)
-			tlsApp["certificates"] = map[string]any{"automate": subjects}
+			certificates["automate"] = subjects
+		}
+		if len(certificates) > 0 {
+			tlsApp["certificates"] = certificates
 		}
 		apps["tls"] = tlsApp
 	}
@@ -110,7 +146,7 @@ func generateRedirectRoute(site proxysite.ProxySite) (map[string]any, error) {
 		"handle": []map[string]any{{
 			"handler":     "static_response",
 			"headers":     map[string][]string{"Location": {location}},
-			"status_code": 308,
+			"status_code": site.ProxyOptions.RedirectCode(),
 		}},
 		"terminal": true,
 	}, nil
@@ -135,9 +171,6 @@ func siteServer(listen string, routes []map[string]any, loggedDomains map[string
 		"automatic_https": map[string]any{
 			"disable_redirects": true,
 		},
-	}
-	if listen == ":443" {
-		server["tls_connection_policies"] = []map[string]any{{}}
 	}
 	if len(loggedDomains) > 0 {
 		domains := make([]string, 0, len(loggedDomains))

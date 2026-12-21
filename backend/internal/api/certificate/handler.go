@@ -33,7 +33,16 @@ func Create(ctx context.Context, input *CertificateProfileCreateInput) (*Certifi
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	if err := db.DB.Create(&profile).Error; err != nil {
+	if err := db.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&profile).Error; err != nil {
+			return err
+		}
+		// 显式停用时覆盖 GORM 在创建阶段填入的默认值。
+		if !input.Body.Enabled {
+			return tx.Model(&profile).UpdateColumn("enabled", false).Error
+		}
+		return nil
+	}); err != nil {
 		return nil, huma.Error500InternalServerError("创建证书配置失败", err)
 	}
 	responses, err := buildCertificateResponses(ctx, []model.CertificateProfile{profile})
@@ -95,11 +104,7 @@ func buildCertificateResponses(ctx context.Context, profiles []model.Certificate
 		}
 		usage[key] = value
 	}
-	client := service.CaddyAdmin(service.NewCaddyClient())
-	if managed := service.ManagedCaddy(); managed != nil {
-		client = managed
-	}
-	runtimeConfig, _ := client.GetConfig(ctx)
+	runtimeConfig, _ := service.ActiveCaddyAdmin().GetConfig(ctx)
 	runtimeErrors := service.LoadRecentCertificateErrors()
 	responses := make([]CertificateProfileResponse, 0, len(profiles))
 	for _, profile := range profiles {
@@ -109,11 +114,14 @@ func buildCertificateResponses(ctx context.Context, profiles []model.Certificate
 		}
 		counts := usage[profile.Id.String()]
 		matched := service.MatchIssuedCertificates(subjects, issued)
-		if len(matched) == 0 {
-			probes := certificateProbeDomains(subjects, counts.domains)
-			matched = service.MatchIssuedCertificates(subjects, service.LoadLiveCertificates(ctx, probes))
-		}
 		status := service.EvaluateCertificateIssuance(subjects, matched, counts.total, counts.active, runtimeConfig, runtimeErrors)
+		if counts.active > 0 && (len(matched) == 0 || status.State == "partial" || status.State == "expired" || status.State == "expiring") {
+			probes := certificateProbeDomains(subjects, counts.domains)
+			if live := service.LoadLiveCertificates(ctx, probes); len(live) > 0 {
+				matched = service.MatchIssuedCertificates(subjects, append(matched, live...))
+				status = service.EvaluateCertificateIssuance(subjects, matched, counts.total, counts.active, runtimeConfig, runtimeErrors)
+			}
+		}
 		responses = append(responses, responseFromModel(profile, subjects, matched, status, counts.total))
 	}
 	return responses, nil

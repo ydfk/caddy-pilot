@@ -7,9 +7,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"go-fiber-starter/internal/model/proxysite"
 )
 
 type Site struct {
+	Options      proxysite.ProxyOptions
+	Headers      map[string]string
+	AuthRequired bool
 	Domains      []string
 	Upstreams    []string
 	UpstreamType string
@@ -72,6 +77,7 @@ func Parse(payload string) (Result, error) {
 		applyServerBlock(group, item, upstreams, &warnings)
 	}
 	result := Result{Sites: make([]Site, 0, len(order)), Warnings: warnings}
+	hasFileCertificate := false
 	for _, key := range order {
 		group := groups[key]
 		if !group.hasProxy {
@@ -79,7 +85,11 @@ func Parse(payload string) (Result, error) {
 			continue
 		}
 		group.site.ForceHTTPS = group.hasRedirect && group.site.EnableHTTPS
+		hasFileCertificate = hasFileCertificate || group.site.Options.CertificateFile != ""
 		result.Sites = append(result.Sites, group.site)
+	}
+	if hasFileCertificate {
+		result.Warnings = append(result.Warnings, "已保留证书路径，请确认 Caddy 可以读取证书和私钥")
 	}
 	if len(result.Sites) == 0 {
 		return result, fmt.Errorf("Nginx 配置中没有可导入的反向代理站点")
@@ -105,6 +115,11 @@ func applyServerBlock(group *siteGroup, server directive, upstreamGroups map[str
 	}
 	if hasHTTPSRedirect(server) {
 		group.hasRedirect = true
+		for _, item := range findDirectives(server.children, "return") {
+			if len(item.args) > 1 && item.args[0] == "301" && strings.HasPrefix(item.args[1], "https://") {
+				group.site.Options.Redirect301 = true
+			}
+		}
 	}
 	if directiveEnabled(server.children, "gzip") {
 		group.site.EnableGzip = true
@@ -127,6 +142,7 @@ func applyServerBlock(group *siteGroup, server directive, upstreamGroups map[str
 	if len(passes) > 1 {
 		*warnings = append(*warnings, fmt.Sprintf("%s：检测到多个 proxy_pass，仅导入第一个", strings.Join(group.site.Domains, ", ")))
 	}
+	importProxyRules(&group.site, server, warnings)
 	group.site.Upstreams = upstreams
 	group.site.UpstreamType = upstreamType
 	group.hasProxy = true

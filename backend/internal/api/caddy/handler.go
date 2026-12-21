@@ -2,6 +2,7 @@ package caddy
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 
@@ -12,15 +13,8 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 )
 
-var newCaddyAdmin = func() service.CaddyAdmin {
-	if manager := service.ManagedCaddy(); manager != nil {
-		return manager
-	}
-	return service.NewCaddyClient()
-}
-
 func Status(ctx context.Context, _ *struct{}) (*StatusOutput, error) {
-	client := newCaddyAdmin()
+	client := service.ActiveCaddyAdmin()
 	response := StatusResponse{}
 	if err := client.GetStatus(ctx); err != nil {
 		response.ErrorMessage = err.Error()
@@ -191,7 +185,7 @@ func PreviewCaddyfile(ctx context.Context, _ *struct{}) (*CaddyfileOutput, error
 }
 
 func ChangeStatus(ctx context.Context, _ *struct{}) (*ChangeStatusOutput, error) {
-	status, err := service.NewConfigService(db.DB, newCaddyAdmin()).ChangeStatus(ctx)
+	status, err := service.NewConfigService(db.DB, service.ActiveCaddyAdmin()).ChangeStatus(ctx)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
@@ -208,14 +202,17 @@ func Validate(ctx context.Context, _ *struct{}) (*ValidateOutput, error) {
 	if err != nil {
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
-	if err := service.ValidateCaddyJSON(payload); err != nil {
+	if err := service.ActiveCaddyAdmin().ValidateConfig(ctx, payload); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	return &ValidateOutput{Body: ValidateResponse{Valid: true}}, nil
 }
 
 func Publish(ctx context.Context, input *PublishInput) (*PublishOutput, error) {
-	version, err := service.NewConfigService(db.DB, newCaddyAdmin()).Publish(ctx, input.Body.Reason)
+	version, err := service.NewConfigService(db.DB, service.ActiveCaddyAdmin()).Publish(ctx, input.Body.Reason)
+	if errors.Is(err, service.ErrDNSApplying) {
+		return nil, huma.Error409Conflict(err.Error())
+	}
 	if err != nil {
 		return nil, huma.Error502BadGateway(err.Error())
 	}
@@ -225,7 +222,7 @@ func Publish(ctx context.Context, input *PublishInput) (*PublishOutput, error) {
 }
 
 func CurrentConfig(ctx context.Context, _ *struct{}) (*JSONOutput, error) {
-	payload, err := newCaddyAdmin().GetConfig(ctx)
+	payload, err := service.ActiveCaddyAdmin().GetConfig(ctx)
 	if err != nil {
 		return nil, huma.Error502BadGateway(err.Error())
 	}

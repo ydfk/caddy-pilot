@@ -43,7 +43,7 @@ func TestCustomSiteSaveRunsCaddyValidation(t *testing.T) {
 		CustomConfig: `{"match":[{"host":["example.com"]}],"handle":[]}`,
 		EnableHTTPS:  true,
 	}
-	err := validateCustomSite(context.Background(), site)
+	err := validateSiteForSave(context.Background(), site)
 	if !called || err == nil || !strings.Contains(err.Error(), "模块配置无效") {
 		t.Fatalf("自定义站点保存应执行 Caddy 校验: called=%v err=%v", called, err)
 	}
@@ -71,6 +71,7 @@ func TestCloudflareSiteProvider(t *testing.T) {
 	if err := db.DB.Create(&profile).Error; err != nil {
 		t.Fatal(err)
 	}
+	payload["domains"] = []string{"app.example.com"}
 	payload["certificate_type"] = "wildcard"
 	payload["certificate_profile_id"] = profile.Id
 	payload["dns_provider"] = "alidns"
@@ -161,6 +162,115 @@ func TestProxySiteLifecycle(t *testing.T) {
 	}
 }
 
+func TestCreateAndClonePreserveDisabledOptions(t *testing.T) {
+	app, token := setupProxySiteTestApp(t)
+	payload := validSitePayload("关闭压缩")
+	payload["enable_gzip"], payload["enable_ws"] = false, false
+	created := decodeProxySiteResponse(t, proxySiteRequest(t, app, http.MethodPost, "/api/proxy-sites", payload, token))
+	cloned := decodeProxySiteResponse(t, proxySiteRequest(t, app, http.MethodPost, "/api/proxy-sites/"+created.ID.String()+"/clone", map[string]any{}, token))
+	for _, site := range []SiteResponse{created, cloned} {
+		var stored model.ProxySite
+		if err := db.DB.First(&stored, "id = ?", site.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if site.EnableGzip || site.EnableWS || stored.EnableGzip || stored.EnableWS {
+			t.Fatal("创建或克隆时关闭的功能被默认值覆盖")
+		}
+	}
+}
+
+func TestSiteRejectsEmptyBasicAuth(t *testing.T) {
+	app, token := setupProxySiteTestApp(t)
+	payload := validSitePayload("受保护站点")
+	created := decodeProxySiteResponse(t, proxySiteRequest(t, app, http.MethodPost, "/api/proxy-sites", payload, token))
+	payload["basic_auth_enabled"] = true
+	for method, path := range map[string]string{
+		http.MethodPost: "/api/proxy-sites",
+		http.MethodPut:  "/api/proxy-sites/" + created.ID.String(),
+	} {
+		response := proxySiteRequest(t, app, method, path, payload, token)
+		response.Body.Close()
+		if response.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s 不应接受空账号，状态码 %d", method, response.StatusCode)
+		}
+	}
+}
+
+func TestImportRegistryVisualRules(t *testing.T) {
+	app, token := setupProxySiteTestApp(t)
+	config := `server {listen 80; server_name ui.example.com; location / {return 301 https://$host$request_uri;}}
+ server { listen 443 ssl; server_name ui.example.com; auth_basic "Registry Admin"; location / {proxy_pass http://localhost:30080;} }
+ server {listen 80; listen 443 ssl; server_name hub.example.com;
+ ssl_certificate /cert.pem; ssl_certificate_key /key.pem;
+ proxy_read_timeout 600; proxy_connect_timeout 60s; proxy_send_timeout 600s;
+ location ~ ^/-/ {return 404;}
+ location / {proxy_pass http://localhost:50000; proxy_set_header Host docker.io; proxy_set_header X-Real-IP $remote_addr; proxy_buffering off;} }`
+	response := proxySiteRequest(t, app, http.MethodPost, "/api/proxy-sites/import/nginx", map[string]string{"config": config}, token)
+	var result NginxImportResponse
+	decodeProxySiteJSON(t, response, &result)
+	if len(result.Sites) != 2 {
+		t.Fatalf("导入站点数错误 %d", len(result.Sites))
+	}
+	admin, registry := result.Sites[0], result.Sites[1]
+	if !admin.BasicAuthEnabled || !admin.ForceHTTPS || !admin.ProxyOptions.Redirect301 || admin.Enabled {
+		t.Fatal("管理端规则丢失")
+	}
+	if _, err := Enable(t.Context(), &SiteIDInput{ID: admin.ID.String()}); err == nil {
+		t.Fatal("未绑定密码本账号不能启用")
+	}
+	if registry.ConfigMode != "visual" || registry.RequestHeaders["Host"] != "docker.io" || registry.ProxyOptions.ReadSeconds != 600 || !registry.ProxyOptions.Stream || registry.CertificateType != "file" {
+		t.Fatal("镜像站导入错误")
+	}
+	payload := validSitePayload("镜像站编辑")
+	payload["certificate_type"] = "file"
+	payload["proxy_options"] = registry.ProxyOptions
+	payload["request_headers"] = registry.RequestHeaders
+	payload["force_https"] = false
+	payload["enabled"] = false
+	updated := proxySiteRequest(t, app, http.MethodPut, "/api/proxy-sites/"+registry.ID.String(), payload, token)
+	defer updated.Body.Close()
+	if updated.StatusCode != http.StatusOK {
+		t.Fatalf("编辑导入站点失败 %d", updated.StatusCode)
+	}
+	preview, err := Preview(t.Context(), &SiteIDInput{ID: registry.ID.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []string{"/-/*", "docker.io", "/cert.pem", "/key.pem", "flush_interval -1", "dial_timeout 60s", "write_timeout 600s", "read_timeout 600s"} {
+		if !strings.Contains(preview.Body.Caddyfile, rule) {
+			t.Fatalf("缺少规则 %s", rule)
+		}
+	}
+	if !strings.Contains(string(preview.Body.CaddyJSON), "/-/*") {
+		t.Fatal("JSON 未保留拦截前缀")
+	}
+}
+
+func TestSingleCertificateReference(t *testing.T) {
+	app, token := setupProxySiteTestApp(t)
+	if err := db.DB.AutoMigrate(&certificate.CertificateProfile{}); err != nil {
+		t.Fatal(err)
+	}
+	profile := certificate.CertificateProfile{Name: "站点证书", CertificateType: "single", Subjects: `["example.com"]`, ChallengeType: "http", Enabled: true}
+	if err := db.DB.Create(&profile).Error; err != nil {
+		t.Fatal(err)
+	}
+	payload := validSitePayload("引用证书")
+	payload["certificate_profile_id"] = profile.Id
+	payload["acme_challenge_type"] = "dns"
+	response := proxySiteRequest(t, app, http.MethodPost, "/api/proxy-sites", payload, token)
+	site := decodeProxySiteResponse(t, response)
+	if site.CertificateProfileID == nil || *site.CertificateProfileID != profile.Id || site.ACMEChallengeType != "http" {
+		t.Fatal("单域名站点未继承证书验证方式")
+	}
+	payload["domains"] = []string{"wrong.example.com"}
+	response = proxySiteRequest(t, app, http.MethodPut, "/api/proxy-sites/"+site.ID.String(), payload, token)
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatal("不能引用未覆盖站点域名的证书")
+	}
+}
+
 func TestImportNginxCreatesDisabledSites(t *testing.T) {
 	app, token := setupProxySiteTestApp(t)
 	payload := map[string]string{"config": `server {
@@ -174,7 +284,7 @@ func TestImportNginxCreatesDisabledSites(t *testing.T) {
 	}
 	var imported NginxImportResponse
 	decodeProxySiteJSON(t, response, &imported)
-	if len(imported.Sites) != 1 || imported.Sites[0].Enabled || imported.Sites[0].Domains[0] != "imported.example.com" {
+	if len(imported.Sites) != 1 || imported.Sites[0].Enabled || imported.Sites[0].EnableGzip || imported.Sites[0].Domains[0] != "imported.example.com" {
 		t.Fatalf("导入结果不正确: %+v", imported)
 	}
 }

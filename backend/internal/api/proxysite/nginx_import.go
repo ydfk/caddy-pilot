@@ -7,10 +7,8 @@ import (
 
 	model "go-fiber-starter/internal/model/proxysite"
 	"go-fiber-starter/internal/nginximport"
-	"go-fiber-starter/pkg/db"
 
 	"github.com/danielgtaylor/huma/v2"
-	"gorm.io/gorm"
 )
 
 const maxNginxImportSize = 2 << 20
@@ -28,23 +26,21 @@ func ImportNginx(ctx context.Context, input *NginxImportInput) (*NginxImportOutp
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 
-	models := make([]model.ProxySite, 0, len(parsed.Sites))
+	models := make([]*model.ProxySite, 0, len(parsed.Sites))
 	for _, imported := range parsed.Sites {
 		site, convertErr := siteFromPayload(importedSitePayload(imported))
 		if convertErr != nil {
 			return nil, huma.Error400BadRequest(fmt.Sprintf("转换站点 %s 失败: %v", strings.Join(imported.Domains, ", "), convertErr))
 		}
-		models = append(models, site)
+		models = append(models, &site)
 	}
-	if err := db.DB.WithContext(ctx).Transaction(func(transaction *gorm.DB) error {
-		return transaction.Create(&models).Error
-	}); err != nil {
+	if err := createSites(ctx, models...); err != nil {
 		return nil, huma.Error500InternalServerError("导入 Nginx 站点失败", err)
 	}
 
 	responses := make([]SiteResponse, 0, len(models))
 	for _, site := range models {
-		response, responseErr := newSiteResponse(site)
+		response, responseErr := newSiteResponse(*site)
 		if responseErr != nil {
 			return nil, huma.Error500InternalServerError("解析已导入站点失败", responseErr)
 		}
@@ -54,14 +50,19 @@ func ImportNginx(ctx context.Context, input *NginxImportInput) (*NginxImportOutp
 }
 
 func importedSitePayload(site nginximport.Site) SitePayload {
+	certificateType := "single"
+	if site.Options.CertificateFile != "" || site.Options.KeyFile != "" {
+		certificateType = "file"
+	}
 	return SitePayload{
+		ProxyOptions: site.Options, BasicAuthEnabled: site.AuthRequired,
 		Name: site.Domains[0], Description: "从 Nginx 配置导入",
 		SiteType: "proxy",
 		Domains:  site.Domains, Upstreams: site.Upstreams, UpstreamType: site.UpstreamType,
 		EnableHTTPS: site.EnableHTTPS, ForceHTTPS: site.ForceHTTPS,
-		CertificateType: "single", ACMEChallengeType: "http",
+		CertificateType: certificateType, ACMEChallengeType: "http",
 		EnableGzip: site.EnableGzip, EnableLog: site.EnableLog, EnableWS: true,
-		RequestHeaders: map[string]string{}, ResponseHeaders: map[string]string{},
+		RequestHeaders: site.Headers, ResponseHeaders: map[string]string{},
 		BasicAuthUsers: map[string]string{}, BasicAuthCredentialIDs: nil, AllowedIPs: nil,
 		Enabled: false,
 	}

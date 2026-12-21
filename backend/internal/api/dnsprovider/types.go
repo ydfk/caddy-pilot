@@ -37,6 +37,7 @@ type DNSProviderUpdateInput struct {
 }
 
 type DNSProviderResponse struct {
+	RuntimePending  bool      `json:"runtime_pending,omitempty"`
 	ID              uuid.UUID `json:"id"`
 	Name            string    `json:"name"`
 	ProviderType    string    `json:"provider_type"`

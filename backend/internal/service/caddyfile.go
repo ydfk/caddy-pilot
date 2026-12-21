@@ -33,6 +33,7 @@ func ValidateCaddyConfig(ctx context.Context, payload []byte) error {
 	validationContext, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	command := exec.CommandContext(validationContext, caddyBinary(), "validate", "--config", path)
+	command.Env = dnsEnvironment()
 	output, err := command.CombinedOutput()
 	if err != nil {
 		message := caddyErrorMessage(output)

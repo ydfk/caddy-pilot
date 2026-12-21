@@ -70,6 +70,12 @@ export function ConfigModeEditor({ control, errors, mode, format, locked }: Prop
                   )}
                 />
               </div>
+              {format === "caddyfile" && (
+                <p className="text-xs text-muted-foreground">
+                  可粘贴多个站点块，分别配置 http:// 和 https://。支持 80、443 端口和文件证书。 如需
+                  HTTP 跳转，请显式写出 redir 规则。请勿粘贴 Nginx 语法或明文密码。
+                </p>
+              )}
               <Textarea
                 id="customConfig"
                 rows={18}

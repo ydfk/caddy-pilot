@@ -2,11 +2,16 @@ package service
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -34,50 +39,64 @@ type accessLogEntry struct {
 }
 
 func LoadAccessStats(since time.Time, topLimit int) (AccessStats, error) {
-	path := filepath.Join(environmentValue("CADDYPILOT_LOG_DIR", filepath.Join("data", "logs")), "access.log")
-	file, err := os.Open(path)
-	if os.IsNotExist(err) {
-		return AccessStats{TopSites: []SiteAccessStats{}}, nil
-	}
-	if err != nil {
+	directory := environmentValue("CADDYPILOT_LOG_DIR", filepath.Join("data", "logs"))
+	accessCache.Lock()
+	defer accessCache.Unlock()
+	files, err := os.ReadDir(directory)
+	if err != nil && !os.IsNotExist(err) {
 		return AccessStats{}, err
 	}
-	defer file.Close()
-
+	next := make(map[string]*accessFile)
+	for _, entry := range files {
+		name := entry.Name()
+		if !isAccessLog(name) || !entry.Type().IsRegular() {
+			continue
+		}
+		path := filepath.Join(directory, name)
+		stat, err := entry.Info()
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return AccessStats{}, err
+		}
+		cached := accessCache.files[path]
+		if cached == nil || !os.SameFile(stat, cached.stat) || stat.Size() < cached.stat.Size() || since.Before(cached.since) || (stat.Size() == cached.stat.Size() && !stat.ModTime().Equal(cached.stat.ModTime())) {
+			cached = &accessFile{buckets: make(map[accessBucket]SiteAccessStats)}
+		}
+		if cached.stat == nil || cached.stat.Size() != stat.Size() {
+			if err := cached.read(path, stat, since); err != nil {
+				if os.IsNotExist(err) {
+					continue
+				}
+				return AccessStats{}, err
+			}
+		}
+		next[path] = cached
+	}
+	accessCache.files = next
 	stats := AccessStats{TopSites: []SiteAccessStats{}}
-	bySite := make(map[string]*SiteAccessStats)
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 1<<20)
-	for scanner.Scan() {
-		var entry accessLogEntry
-		if json.Unmarshal(scanner.Bytes(), &entry) != nil || entry.Timestamp <= 0 || time.Unix(int64(entry.Timestamp), 0).Before(since) {
-			continue
+	bySite := make(map[string]SiteAccessStats)
+	for _, cached := range next {
+		cached.since = since
+		for bucket, value := range cached.buckets {
+			if time.Unix(bucket.second, 0).Before(since) {
+				delete(cached.buckets, bucket)
+				continue
+			}
+			site := bySite[bucket.host]
+			site.Domain = bucket.host
+			site.RequestCount += value.RequestCount
+			site.Bytes += value.Bytes
+			site.ErrorCount += value.ErrorCount
+			bySite[bucket.host] = site
 		}
-		domain := normalizeAccessHost(entry.Request.Host)
-		if domain == "" {
-			continue
-		}
-		stats.RequestCount++
-		stats.Bytes += entry.Size
-		if entry.Status >= 500 {
-			stats.ErrorCount++
-		}
-		site := bySite[domain]
-		if site == nil {
-			site = &SiteAccessStats{Domain: domain}
-			bySite[domain] = site
-		}
-		site.RequestCount++
-		site.Bytes += entry.Size
-		if entry.Status >= 500 {
-			site.ErrorCount++
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return AccessStats{}, err
 	}
 	for _, site := range bySite {
-		stats.TopSites = append(stats.TopSites, *site)
+		stats.RequestCount += site.RequestCount
+		stats.ErrorCount += site.ErrorCount
+		stats.Bytes += site.Bytes
+		stats.TopSites = append(stats.TopSites, site)
 	}
 	sort.Slice(stats.TopSites, func(left, right int) bool {
 		if stats.TopSites[left].RequestCount == stats.TopSites[right].RequestCount {
@@ -89,6 +108,104 @@ func LoadAccessStats(since time.Time, topLimit int) (AccessStats, error) {
 		stats.TopSites = stats.TopSites[:topLimit]
 	}
 	return stats, nil
+}
+
+type accessBucket struct {
+	second int64
+	host   string
+}
+type accessFile struct {
+	stat    os.FileInfo
+	offset  int64
+	since   time.Time
+	buckets map[accessBucket]SiteAccessStats
+}
+
+var accessCache struct {
+	sync.Mutex
+	files map[string]*accessFile
+}
+
+func isAccessLog(name string) bool {
+	name = strings.TrimSuffix(name, ".gz")
+	if name == "access.log" || strings.HasPrefix(name, "access-") && strings.HasSuffix(name, ".log") {
+		return true
+	}
+	if !strings.HasPrefix(name, "access.log.") {
+		return false
+	}
+	_, err := strconv.Atoi(strings.TrimPrefix(name, "access.log."))
+	return err == nil
+}
+
+// 只提交完整行的字节偏移，轮转或截断后按新文件重新统计。
+func (cached *accessFile) read(path string, stat os.FileInfo, since time.Time) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	offset := cached.offset
+	compressed := strings.HasSuffix(path, ".gz")
+	if compressed {
+		offset = 0
+	}
+	input := io.Reader(io.NewSectionReader(file, offset, stat.Size()-offset))
+	if compressed {
+		reader, err := gzip.NewReader(input)
+		if err != nil {
+			return err
+		}
+		defer reader.Close()
+		input = reader
+	}
+	scanner := bufio.NewScanner(input)
+	scanner.Buffer(make([]byte, 64*1024), 1<<20)
+	scanner.Split(func(payload []byte, atEOF bool) (int, []byte, error) {
+		end := bytes.IndexByte(payload, '\n') + 1
+		if end == 0 && atEOF && compressed {
+			end = len(payload)
+		}
+		if end == 0 {
+			return 0, nil, nil
+		}
+		return end, payload[:end], nil
+	})
+	delta := map[accessBucket]SiteAccessStats{}
+	for scanner.Scan() {
+		offset += int64(len(scanner.Bytes()))
+		var entry accessLogEntry
+		if json.Unmarshal(scanner.Bytes(), &entry) != nil || entry.Timestamp <= 0 || time.Unix(int64(entry.Timestamp), 0).Before(since) {
+			continue
+		}
+		key := accessBucket{int64(entry.Timestamp), normalizeAccessHost(entry.Request.Host)}
+		if key.host == "" {
+			continue
+		}
+		value, ok := delta[key]
+		if !ok && !compressed {
+			value = cached.buckets[key]
+		}
+		value.RequestCount++
+		value.Bytes += entry.Size
+		if entry.Status >= 500 {
+			value.ErrorCount++
+		}
+		delta[key] = value
+	}
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	if compressed {
+		cached.buckets = delta
+	} else {
+		for key, value := range delta {
+			cached.buckets[key] = value
+		}
+	}
+	cached.offset = offset
+	cached.stat = stat
+	return nil
 }
 
 func normalizeAccessHost(host string) string {

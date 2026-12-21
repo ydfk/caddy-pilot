@@ -95,7 +95,17 @@ export default function ProxySiteFormPage() {
       } else {
         throw new Error("缺少原站点 ID");
       }
-      if (publish) await publishCaddyConfig(`保存站点：${saved.name}`);
+      if (publish) {
+        try {
+          await publishCaddyConfig(`保存站点：${saved.name}`);
+        } catch (error) {
+          toast.error(
+            `站点已保存，发布失败。请修正后重试。 ${error instanceof Error ? error.message : ""}`
+          );
+          if (mode !== "edit") navigate(`/proxy-sites/${saved.id}/edit`, { replace: true });
+          return;
+        }
+      }
       toast.success(publish ? "站点已保存并发布" : "站点已保存");
       navigate("/proxy-sites");
     } catch (error) {

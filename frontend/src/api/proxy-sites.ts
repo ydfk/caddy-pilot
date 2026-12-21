@@ -1,7 +1,20 @@
 import type { DNSProviderType } from "./dns-providers";
 import { apiRequest } from "./client";
 
+export type ProxyOptions = {
+  blocked_prefixes?: string[];
+  stream?: boolean;
+  dial_seconds?: number;
+  read_seconds?: number;
+  write_seconds?: number;
+  redirect_301?: boolean;
+  realm?: string;
+  certificate_file?: string;
+  key_file?: string;
+};
+
 export type ProxySitePayload = {
+  proxy_options?: ProxyOptions;
   name: string;
   description: string;
   site_type: "proxy" | "static" | "spa";
@@ -19,7 +32,7 @@ export type ProxySitePayload = {
   upstream_tls_insecure_skip_verify: boolean;
   enable_https: boolean;
   force_https: boolean;
-  certificate_type: "single" | "wildcard";
+  certificate_type: "single" | "wildcard" | "file";
   certificate_domain: string;
   acme_challenge_type: "http" | "dns";
   dns_provider: "" | DNSProviderType;

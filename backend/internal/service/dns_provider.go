@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"time"
 
 	"go-fiber-starter/internal/model/dnsprovider"
-	"go-fiber-starter/pkg/logger"
 
 	"gorm.io/gorm"
 )
@@ -49,6 +47,8 @@ func DecryptDNSProviderConfig(value string) (DNSProviderConfig, error) {
 }
 
 func LoadDNSProviderEnvironment(ctx context.Context, database *gorm.DB) error {
+	dnsEnvironmentMu.Lock()
+	defer dnsEnvironmentMu.Unlock()
 	var providers []dnsprovider.DNSProvider
 	if err := database.WithContext(ctx).Unscoped().Find(&providers).Error; err != nil {
 		return fmt.Errorf("读取 DNS Provider 失败: %w", err)
@@ -90,7 +90,7 @@ func LoadDNSProviderEnvironment(ctx context.Context, database *gorm.DB) error {
 	return nil
 }
 
-func ApplyDNSProviderRuntime(ctx context.Context, database *gorm.DB) error {
+func ApplyDNSProviderRuntime(ctx context.Context, database *gorm.DB, provider dnsprovider.DNSProvider) error {
 	if err := LoadDNSProviderEnvironment(ctx, database); err != nil {
 		return err
 	}
@@ -98,13 +98,12 @@ func ApplyDNSProviderRuntime(ctx context.Context, database *gorm.DB) error {
 	if manager == nil {
 		return nil
 	}
-	go func() {
-		time.Sleep(500 * time.Millisecond)
-		restartContext, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		if err := manager.Restart(restartContext); err != nil {
-			logger.Error("应用 DNS Provider 后重启 Caddy 失败: %v", err)
-		}
-	}()
+	active, err := manager.GetConfig(ctx)
+	if err != nil {
+		return fmt.Errorf("DNS 凭据已保存，但无法检查运行配置，请重新发布")
+	}
+	if ReferencesDNSProvider(active, provider) {
+		manager.prepareDNS(active)
+	}
 	return nil
 }

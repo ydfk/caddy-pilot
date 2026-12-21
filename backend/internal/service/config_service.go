@@ -46,16 +46,19 @@ func NewConfigService(database *gorm.DB, caddy CaddyAdmin) *ConfigService {
 }
 
 func (service *ConfigService) Preview(ctx context.Context) ([]byte, error) {
-	sites, err := service.resolvedSites(ctx)
+	sites, err := service.enabledSites(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return caddygen.Generate(sites)
+	return service.generateResolvedConfig(ctx, sites)
 }
 
 func (service *ConfigService) PreviewCaddyfile(ctx context.Context) ([]byte, error) {
-	sites, err := service.resolvedSites(ctx)
+	sites, err := service.enabledSites(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := service.resolveDependencies(ctx, sites); err != nil {
 		return nil, err
 	}
 	payload, err := caddygen.GenerateCaddyfile(sites)
@@ -78,21 +81,38 @@ func (service *ConfigService) ChangeStatus(ctx context.Context) (ConfigChangeSta
 		return ConfigChangeStatus{}, fmt.Errorf("编码业务配置失败: %w", err)
 	}
 
-	var versions []configversion.ConfigVersion
-	err = service.DB.WithContext(ctx).
+	var latest configversion.ConfigVersion
+	result := service.DB.WithContext(ctx).Select("id, version, business_config, config_digest, CASE WHEN COALESCE(config_digest,'')='' THEN caddy_json ELSE '' END AS caddy_json").
 		Where("status IN ?", []string{ConfigStatusPublished, ConfigStatusRollback}).
-		Order("version DESC").Find(&versions).Error
+		Order("version DESC").Limit(1).Find(&latest)
+	err = result.Error
 	if err != nil {
 		return ConfigChangeStatus{}, fmt.Errorf("读取最近发布配置失败: %w", err)
 	}
-	if len(versions) == 0 {
+	if result.RowsAffected == 0 {
 		return ConfigChangeStatus{Dirty: len(sites) > 0, State: "no_version"}, nil
 	}
-	latest := versions[0]
+	latestDigest := latest.ConfigDigest
+	if latestDigest == "" {
+		latestDigest = configDigest([]byte(latest.CaddyJSON))
+		if err := service.DB.WithContext(ctx).Model(&latest).UpdateColumn("config_digest", latestDigest).Error; err != nil {
+			return ConfigChangeStatus{}, fmt.Errorf("补充当前版本摘要失败: %w", err)
+		}
+	}
 	status := ConfigChangeStatus{
 		Dirty:           !sameJSON(current, []byte(latest.BusinessConfig)),
 		LatestVersion:   latest.Version,
 		LatestVersionID: latest.ID,
+	}
+	// 站点快照只记录关联 ID，证书和密码本内容变化需比较实际生成结果。
+	if !status.Dirty {
+		candidate, err := service.generateResolvedConfig(ctx, sites)
+		if err != nil {
+			status.Dirty = true
+			status.ErrorMessage = err.Error()
+		} else {
+			status.Dirty = configDigest(candidate) != latestDigest
+		}
 	}
 	if service.Caddy == nil {
 		status.State = "offline"
@@ -106,13 +126,15 @@ func (service *ConfigService) ChangeStatus(ctx context.Context) (ConfigChangeSta
 		return status, nil
 	}
 	runtimeHash := normalizedJSONHash(runtimeConfig)
-	for _, version := range versions {
-		if runtimeHash == normalizedJSONHash([]byte(version.CaddyJSON)) {
-			status.ActiveVersion = version.Version
-			break
+	if fmt.Sprintf("%x", runtimeHash) == latestDigest {
+		status.ActiveVersion = latest.Version
+	} else {
+		status.ActiveVersion, err = service.matchHistoricalVersion(ctx, fmt.Sprintf("%x", runtimeHash), latest.Version)
+		if err != nil {
+			return ConfigChangeStatus{}, fmt.Errorf("查询运行版本失败: %w", err)
 		}
 	}
-	status.RuntimeInSync = status.ActiveVersion > 0
+	status.RuntimeInSync = status.ActiveVersion == status.LatestVersion && status.ActiveVersion > 0
 	status.PersistentConfigInSync = runtimeMatchesActiveConfig(runtimeHash)
 	switch {
 	case !status.RuntimeInSync || !status.PersistentConfigInSync:
@@ -135,14 +157,21 @@ func (service *ConfigService) Publish(ctx context.Context, reason string) (confi
 	if err != nil {
 		return configversion.ConfigVersion{}, fmt.Errorf("编码业务配置失败: %w", err)
 	}
-	if err := ResolveBasicAuthCredentials(ctx, service.DB, sites); err != nil {
-		return configversion.ConfigVersion{}, err
-	}
-	if err := ResolveCertificateProfiles(ctx, service.DB, sites); err != nil {
+	if err := service.resolveDependencies(ctx, sites); err != nil {
 		return configversion.ConfigVersion{}, err
 	}
 	caddyJSON, generateErr := caddygen.Generate(sites)
 	caddyfile, caddyfileErr := caddygen.GenerateCaddyfile(sites)
+	var validationErr error
+	if generateErr == nil && caddyfileErr == nil && service.Caddy != nil {
+		// 先校验候选配置，避免无效草稿触发不必要的凭据重载。
+		validationErr = service.Caddy.ValidateConfig(ctx, caddyJSON)
+		if validationErr == nil {
+			if err := prepareDNSForConfig(service.Caddy, caddyJSON); err != nil {
+				return configversion.ConfigVersion{}, err
+			}
+		}
+	}
 	version, err := service.createAttempt(ctx, defaultReason(reason, "手动发布"), businessConfig, caddyJSON, caddyfile)
 	if err != nil {
 		return version, err
@@ -159,6 +188,9 @@ func (service *ConfigService) Publish(ctx context.Context, reason string) (confi
 	if service.Caddy == nil {
 		return service.failAttempt(ctx, version, errors.New("Caddy Admin API Client 未配置"))
 	}
+	if validationErr != nil {
+		return service.failAttempt(ctx, version, validationErr)
+	}
 	if err := service.Caddy.LoadConfig(ctx, caddyJSON); err != nil {
 		return service.failAttempt(ctx, version, err)
 	}
@@ -171,6 +203,11 @@ func (service *ConfigService) Rollback(ctx context.Context, id uint) (configvers
 		return configversion.ConfigVersion{}, err
 	}
 	protectedJSON, protectErr := caddygen.EnsureManagementEntry([]byte(target.CaddyJSON))
+	if protectErr == nil {
+		if err := prepareDNSForConfig(service.Caddy, protectedJSON); err != nil {
+			return configversion.ConfigVersion{}, err
+		}
+	}
 	version, err := service.createAttempt(
 		ctx,
 		fmt.Sprintf("回滚到版本 %d", target.Version),
@@ -221,6 +258,7 @@ func (service *ConfigService) createAttempt(ctx context.Context, reason string, 
 		Reason:         reason,
 		BusinessConfig: string(businessConfig),
 		CaddyJSON:      string(caddyJSON),
+		ConfigDigest:   configDigest(caddyJSON),
 		Caddyfile:      string(caddyfile),
 		Status:         ConfigStatusDraft,
 	}
@@ -230,18 +268,18 @@ func (service *ConfigService) createAttempt(ctx context.Context, reason string, 
 	return version, nil
 }
 
-func (service *ConfigService) resolvedSites(ctx context.Context) ([]proxysite.ProxySite, error) {
-	sites, err := service.enabledSites(ctx)
-	if err != nil {
+func (service *ConfigService) generateResolvedConfig(ctx context.Context, sites []proxysite.ProxySite) ([]byte, error) {
+	if err := service.resolveDependencies(ctx, sites); err != nil {
 		return nil, err
 	}
+	return caddygen.Generate(sites)
+}
+
+func (service *ConfigService) resolveDependencies(ctx context.Context, sites []proxysite.ProxySite) error {
 	if err := ResolveBasicAuthCredentials(ctx, service.DB, sites); err != nil {
-		return nil, err
+		return err
 	}
-	if err := ResolveCertificateProfiles(ctx, service.DB, sites); err != nil {
-		return nil, err
-	}
-	return sites, nil
+	return ResolveCertificateProfiles(ctx, service.DB, sites)
 }
 
 func (service *ConfigService) nextVersion(ctx context.Context) (uint, error) {
@@ -333,6 +371,37 @@ func sameJSON(left, right []byte) bool {
 	leftNormalized, _ := json.Marshal(leftValue)
 	rightNormalized, _ := json.Marshal(rightValue)
 	return bytes.Equal(leftNormalized, rightNormalized)
+}
+
+func configDigest(payload []byte) string { return fmt.Sprintf("%x", normalizedJSONHash(payload)) }
+
+// 正常同步时不查历史。出现偏差时按摘要匹配，旧记录分批补齐摘要。
+func (service *ConfigService) matchHistoricalVersion(ctx context.Context, digest string, before uint) (uint, error) {
+	db := service.DB.WithContext(ctx)
+	for {
+		var versions []configversion.ConfigVersion
+		if err := db.Select("id, version, config_digest, CASE WHEN COALESCE(config_digest,'')='' THEN caddy_json ELSE '' END AS caddy_json").
+			Where("version < ? AND status IN ?", before, []string{ConfigStatusPublished, ConfigStatusRollback}).
+			Where("config_digest=? OR config_digest IS NULL OR config_digest=''", digest).
+			Order("version DESC").Limit(10).Find(&versions).Error; err != nil {
+			return 0, err
+		}
+		if len(versions) == 0 {
+			return 0, nil
+		}
+		for _, version := range versions {
+			before = version.Version
+			if version.ConfigDigest == "" {
+				version.ConfigDigest = configDigest([]byte(version.CaddyJSON))
+				if err := db.Model(&version).UpdateColumn("config_digest", version.ConfigDigest).Error; err != nil {
+					return 0, err
+				}
+			}
+			if version.ConfigDigest == digest {
+				return version.Version, nil
+			}
+		}
+	}
 }
 
 func normalizedJSONHash(payload []byte) [sha256.Size]byte {

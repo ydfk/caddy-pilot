@@ -1,3 +1,4 @@
+import { afterDNSReady } from "./dns-providers";
 import { apiRequest } from "./client";
 
 export type ConfigVersionSummary = {
@@ -19,4 +20,6 @@ export const listConfigVersions = () => apiRequest<ConfigVersionSummary[]>("/api
 export const getConfigVersion = (id: string | number) =>
   apiRequest<ConfigVersion>(`/api/config-versions/${id}`);
 export const rollbackConfigVersion = (id: string | number) =>
-  apiRequest<ConfigVersion>(`/api/config-versions/${id}/rollback`, { method: "POST" });
+  afterDNSReady(() =>
+    apiRequest<ConfigVersion>(`/api/config-versions/${id}/rollback`, { method: "POST" })
+  );

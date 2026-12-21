@@ -2,6 +2,7 @@ package logs
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -29,6 +30,42 @@ func TestReadEntriesSupportsInitialTailAndCursor(t *testing.T) {
 	file.Close()
 	if err != nil || len(entries) != 0 || next != cursor {
 		t.Fatalf("游标增量读取失败: %+v, %d, %v", entries, next, err)
+	}
+}
+
+func TestIncrementalLogsPreservePagesAndPartialLines(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "system*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	const initial = "old\r\n"
+	if _, err := file.WriteString(initial); err != nil {
+		t.Fatal(err)
+	}
+	for index := 0; index < 205; index++ {
+		if _, err := fmt.Fprintf(file, "ignored\nentry-%d\r\n", index); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := file.WriteString("incom"); err != nil {
+		t.Fatal(err)
+	}
+	include := func(entry Entry) bool { return entry.Message != "ignored" }
+	cursor := int64(len(initial))
+	for _, page := range []struct{ size, first, last int }{{200, 199, 0}, {5, 204, 200}} {
+		entries, next, err := readFilteredEntries(file, cursor, 200, include)
+		if err != nil || len(entries) != page.size || entries[0].Message != fmt.Sprintf("entry-%d", page.first) || entries[page.size-1].Message != fmt.Sprintf("entry-%d", page.last) {
+			t.Fatalf("增量读取跨页丢失日志，条数 %d，错误 %v", len(entries), err)
+		}
+		cursor = next
+	}
+	if _, err := file.WriteString("plete\n"); err != nil {
+		t.Fatal(err)
+	}
+	entries, next, err := readEntries(file, cursor, 200)
+	if err != nil || len(entries) != 1 || entries[0].Message != "incomplete" || next-cursor != int64(len("incomplete\n")) {
+		t.Fatalf("未正确续读半行: %+v, %v", entries, err)
 	}
 }
 

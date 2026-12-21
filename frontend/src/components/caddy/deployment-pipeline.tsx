@@ -66,7 +66,7 @@ export function DeploymentPipeline({
     <CardContent className="border-b pt-5">
       <div className="mb-3 flex items-center gap-2 text-sm font-medium text-amber-700">
         <span className="size-2 rounded-full bg-amber-500" />
-        检测到站点修改，请连续完成校验与发布
+        检测到站点或关联配置修改，请完成校验与发布
       </div>
       <div className="grid gap-3 md:grid-cols-[1fr_auto_1fr] md:items-center">
         <div className="flex items-center gap-3 rounded-lg border bg-muted/20 p-3">
@@ -77,13 +77,20 @@ export function DeploymentPipeline({
             <p className="text-sm font-medium">校验配置</p>
             <p className="text-xs text-muted-foreground">检查 JSON 结构和管理入口</p>
           </div>
-          <Button size="sm" variant={validated ? "outline" : "secondary"} onClick={() => void validate()} disabled={validating}>
+          <Button
+            size="sm"
+            variant={validated ? "outline" : "secondary"}
+            onClick={() => void validate()}
+            disabled={validating}
+          >
             {validating ? <Spinner /> : validated ? <CheckCircle2 /> : <ShieldCheck />}
             {validated ? "重新校验" : "校验"}
           </Button>
         </div>
         <span className="hidden text-muted-foreground md:block">→</span>
-        <div className={`flex items-center gap-2 rounded-lg border p-3 ${validated ? "bg-primary/[0.035]" : "bg-muted/10 opacity-70"}`}>
+        <div
+          className={`flex items-center gap-2 rounded-lg border p-3 ${validated ? "bg-primary/[0.035]" : "bg-muted/10 opacity-70"}`}
+        >
           <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-foreground text-xs text-background">
             2
           </span>

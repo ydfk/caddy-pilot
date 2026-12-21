@@ -2,6 +2,7 @@ package logs
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -63,12 +64,19 @@ func readFilteredEntries(file *os.File, cursor int64, limit int, include func(En
 	}
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 64*1024), 1<<20)
+	// 保留换行符的实际字节数，未写完的行留到下一次轮询。
+	scanner.Split(func(payload []byte, _ bool) (int, []byte, error) {
+		end := bytes.IndexByte(payload, '\n') + 1
+		if end == 0 {
+			return 0, nil, nil
+		}
+		return end, payload[:end], nil
+	})
 	entries := make([]Entry, 0, limit)
 	offset := cursor
 	for scanner.Scan() {
-		line := scanner.Text()
-		offset += int64(len(scanner.Bytes()) + 1)
-		entry := parseEntry(line, offset)
+		offset += int64(len(scanner.Bytes()))
+		entry := parseEntry(strings.TrimRight(scanner.Text(), "\r\n"), offset)
 		if include != nil && !include(entry) {
 			continue
 		}
@@ -77,8 +85,9 @@ func readFilteredEntries(file *os.File, cursor int64, limit int, include func(En
 			entries[len(entries)-1] = entry
 			continue
 		}
-		if len(entries) < limit {
-			entries = append(entries, entry)
+		entries = append(entries, entry)
+		if cursor > 0 && len(entries) == limit {
+			break
 		}
 	}
 	for left, right := 0, len(entries)-1; left < right; left, right = left+1, right-1 {

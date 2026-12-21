@@ -19,6 +19,9 @@ import (
 )
 
 type CaddyManager struct {
+	dnsStatusMu sync.Mutex
+	dnsStatus   DNSRuntimeStatus
+
 	Installer  *CaddyInstaller
 	Admin      *CaddyClient
 	Runtime    CaddyRuntimeInfo
@@ -197,6 +200,11 @@ func (manager *CaddyManager) Done() <-chan error {
 }
 
 func (manager *CaddyManager) startLocked(ctx context.Context, runtimeInfo CaddyRuntimeInfo, payload []byte) error {
+	dataDir := environmentValue("CADDY_DATA_DIR", filepath.Join(manager.Installer.RuntimeDir, "caddy-data"))
+	return manager.startWithEnvironmentLocked(ctx, runtimeInfo, payload, append(dnsEnvironment(), "XDG_DATA_HOME="+dataDir))
+}
+
+func (manager *CaddyManager) startWithEnvironmentLocked(ctx context.Context, runtimeInfo CaddyRuntimeInfo, payload []byte, environment []string) error {
 	if err := os.MkdirAll(filepath.Dir(manager.configPath), 0o755); err != nil {
 		return fmt.Errorf("创建 Caddy 配置目录失败: %w", err)
 	}
@@ -213,8 +221,7 @@ func (manager *CaddyManager) startLocked(ctx context.Context, runtimeInfo CaddyR
 	manager.caddyLog = logWriter
 	manager.command.Stdout = io.MultiWriter(os.Stdout, logWriter)
 	manager.command.Stderr = io.MultiWriter(os.Stderr, logWriter)
-	dataDir := environmentValue("CADDY_DATA_DIR", filepath.Join(manager.Installer.RuntimeDir, "caddy-data"))
-	manager.command.Env = append(os.Environ(), "XDG_DATA_HOME="+dataDir)
+	manager.command.Env = environment
 	if err := manager.command.Start(); err != nil {
 		_ = manager.caddyLog.Close()
 		manager.caddyLog = nil

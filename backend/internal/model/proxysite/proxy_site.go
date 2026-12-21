@@ -42,6 +42,7 @@ type ProxySite struct {
 	BasicAuthUsers                string         `gorm:"type:text;not null" json:"basic_auth_users"`
 	BasicAuthCredentialIDs        string         `gorm:"type:text;not null;default:'[]'" json:"basic_auth_credential_ids"`
 	AllowedIPs                    string         `gorm:"type:text;not null" json:"allowed_ips"`
+	ProxyOptions                  ProxyOptions   `gorm:"serializer:json;type:text" json:"proxy_options"`
 	AdvancedJSON                  string         `gorm:"type:text" json:"advanced_json"`
 	Enabled                       bool           `gorm:"not null;default:false;index" json:"enabled"`
 	DeletedAt                     gorm.DeletedAt `gorm:"index" json:"-"`

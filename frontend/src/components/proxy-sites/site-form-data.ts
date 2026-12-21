@@ -28,7 +28,16 @@ export const siteFormSchema = z
     enabled: z.boolean(),
     enableHTTPS: z.boolean(),
     forceHTTPS: z.boolean(),
-    certificateType: z.enum(["single", "wildcard"]),
+    certificateType: z.enum(["single", "wildcard", "profile", "file"]),
+    certificateFile: z.string(),
+    keyFile: z.string(),
+    blockedPrefixes: z.string(),
+    stream: z.boolean(),
+    redirect301: z.boolean(),
+    realm: z.string().max(128),
+    dialSeconds: z.number().int().min(0).max(86400),
+    readSeconds: z.number().int().min(0).max(86400),
+    writeSeconds: z.number().int().min(0).max(86400),
     certificateDomain: z.string().max(253),
     acmeChallengeType: z.enum(["http", "dns"]),
     dnsProvider: z.enum(["alidns", "cloudflare"]),
@@ -57,6 +66,13 @@ export const siteFormSchema = z
       }
       return;
     }
+    if (values.basicAuthEnabled && compactItems(values.basicAuthCredentialIDs).length === 0) {
+      context.addIssue({
+        code: "custom",
+        path: ["basicAuthCredentialIDs"],
+        message: "启用 Basic Auth 后请至少选择一个密码本账号",
+      });
+    }
     if (compactItems(values.domains).length === 0) {
       context.addIssue({ code: "custom", path: ["domains"], message: "至少填写一个域名" });
     }
@@ -69,14 +85,36 @@ export const siteFormSchema = z
     if (values.siteType === "spa" && !values.apiPath.trim().startsWith("/")) {
       context.addIssue({ code: "custom", path: ["apiPath"], message: "API 路径必须以 / 开头" });
     }
-    if (values.certificateType === "wildcard" && !values.certificateProfileID) {
+    if (values.enableHTTPS && values.certificateType === "file") {
+      for (const path of ["certificateFile", "keyFile"] as const) {
+        if (!values[path].trim())
+          context.addIssue({
+            code: "custom",
+            path: [path],
+            message: "请填写 Caddy 可读取的文件路径",
+          });
+      }
+    }
+    if (splitTextLines(values.blockedPrefixes).some((prefix) => !/^\/[^*?#{}\s]*$/.test(prefix))) {
       context.addIssue({
         code: "custom",
-        path: ["certificateProfileID"],
-        message: "请选择通配符证书配置",
+        path: ["blockedPrefixes"],
+        message: "逐行输入以 / 开头的路径前缀，无需通配符",
       });
     }
     if (
+      values.enableHTTPS &&
+      (values.certificateType === "wildcard" || values.certificateType === "profile") &&
+      !values.certificateProfileID
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["certificateProfileID"],
+        message: "请选择证书配置",
+      });
+    }
+    if (
+      values.enableHTTPS &&
       values.certificateType === "single" &&
       values.acmeChallengeType === "dns" &&
       !values.dnsProviderID
@@ -106,6 +144,15 @@ export const defaultSiteValues: SiteFormValues = {
   enableHTTPS: true,
   forceHTTPS: true,
   certificateType: "single",
+  certificateFile: "",
+  keyFile: "",
+  blockedPrefixes: "",
+  stream: false,
+  redirect301: false,
+  realm: "",
+  dialSeconds: 0,
+  readSeconds: 0,
+  writeSeconds: 0,
   certificateDomain: "",
   acmeChallengeType: "http",
   dnsProvider: "alidns",
@@ -141,13 +188,25 @@ export function formValuesFromSite(site: ProxySite, clone: boolean): SiteFormVal
     enabled: clone ? false : site.enabled,
     enableHTTPS: site.enable_https,
     forceHTTPS: site.force_https,
-    certificateType: site.certificate_type || "single",
+    certificateType:
+      site.certificate_type === "single" && site.certificate_profile_id
+        ? "profile"
+        : site.certificate_type || "single",
+    certificateFile: site.proxy_options?.certificate_file ?? "",
+    keyFile: site.proxy_options?.key_file ?? "",
+    blockedPrefixes: site.proxy_options?.blocked_prefixes?.join("\n") ?? "",
+    stream: site.proxy_options?.stream ?? false,
+    redirect301: site.proxy_options?.redirect_301 ?? false,
+    realm: site.proxy_options?.realm ?? "",
+    dialSeconds: site.proxy_options?.dial_seconds ?? 0,
+    readSeconds: site.proxy_options?.read_seconds ?? 0,
+    writeSeconds: site.proxy_options?.write_seconds ?? 0,
     certificateDomain: site.certificate_domain,
     acmeChallengeType: site.acme_challenge_type || "http",
     dnsProvider: site.dns_provider || "alidns",
     dnsProviderID: site.dns_provider_id ?? "",
     certificateProfileID: site.certificate_profile_id ?? "",
-    enableWS: false,
+    enableWS: site.enable_ws,
     enableGzip: site.enable_gzip,
     enableLog: site.enable_log,
     requestHeaders: JSON.stringify(site.request_headers, null, 2),
@@ -165,10 +224,12 @@ export function payloadFromForm(
   providers: Pick<DNSProvider, "id" | "provider_type">[] = [],
   profiles: Pick<CertificateProfile, "id" | "dns_provider_id">[] = []
 ): ProxySitePayload {
-  const providerID =
-    values.certificateType === "wildcard"
-      ? profiles.find((profile) => profile.id === values.certificateProfileID)?.dns_provider_id
-      : values.dnsProviderID;
+  const usesProfile =
+    values.enableHTTPS &&
+    (values.certificateType === "wildcard" || values.certificateType === "profile");
+  const providerID = usesProfile
+    ? profiles.find((profile) => profile.id === values.certificateProfileID)?.dns_provider_id
+    : values.dnsProviderID;
   const provider = providers.find((item) => item.id === providerID);
   return {
     name: "",
@@ -189,17 +250,38 @@ export function payloadFromForm(
     enabled: forceDisabled ? false : values.enabled,
     enable_https: values.enableHTTPS,
     force_https: values.forceHTTPS,
-    certificate_type: values.certificateType,
+    certificate_type:
+      !values.enableHTTPS || values.certificateType === "profile"
+        ? "single"
+        : values.certificateType,
+    proxy_options: {
+      blocked_prefixes: splitTextLines(values.blockedPrefixes),
+      stream: values.stream,
+      dial_seconds: values.dialSeconds,
+      read_seconds: values.readSeconds,
+      write_seconds: values.writeSeconds,
+      realm: values.realm.trim(),
+      redirect_301: values.redirect301,
+      ...(values.enableHTTPS && values.certificateType === "file"
+        ? { certificate_file: values.certificateFile.trim(), key_file: values.keyFile.trim() }
+        : {}),
+    },
     certificate_domain: values.certificateDomain.trim(),
-    acme_challenge_type: values.certificateType === "wildcard" ? "dns" : values.acmeChallengeType,
+    acme_challenge_type:
+      !values.enableHTTPS || values.certificateType === "file"
+        ? "http"
+        : values.certificateType === "wildcard"
+          ? "dns"
+          : values.acmeChallengeType,
     dns_provider: provider?.provider_type ?? values.dnsProvider,
     dns_provider_id:
-      values.certificateType === "single" && values.acmeChallengeType === "dns"
+      values.enableHTTPS &&
+      values.certificateType === "single" &&
+      values.acmeChallengeType === "dns"
         ? values.dnsProviderID || undefined
         : undefined,
-    certificate_profile_id:
-      values.certificateType === "wildcard" ? values.certificateProfileID || undefined : undefined,
-    enable_ws: false,
+    certificate_profile_id: usesProfile ? values.certificateProfileID || undefined : undefined,
+    enable_ws: values.enableWS,
     enable_gzip: values.enableGzip,
     enable_log: values.enableLog,
     request_headers: JSON.parse(values.requestHeaders) as Record<string, string>,

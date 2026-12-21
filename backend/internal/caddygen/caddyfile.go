@@ -75,11 +75,21 @@ func writeProxySite(output *strings.Builder, site proxysite.ProxySite) error {
 		return err
 	}
 	if site.EnableHTTPS && site.ForceHTTPS {
-		if err := writeHTTPSRedirectSite(output, domains); err != nil {
+		if err := writeHTTPSRedirectSite(output, domains, site.ProxyOptions.RedirectCode()); err != nil {
 			return err
 		}
 	}
-	addresses := siteAddresses(domains, site.EnableHTTPS, site.ForceHTTPS)
+	// 证书指令只能用于 HTTPS 监听，双协议站点分开输出。
+	secureOnly := site.ForceHTTPS
+	if site.EnableHTTPS && !secureOnly && (site.CertificateType == "file" || site.ACMEChallengeType == "dns") {
+		plain := site
+		plain.EnableHTTPS = false
+		if err := writeProxySite(output, plain); err != nil {
+			return err
+		}
+		secureOnly = true
+	}
+	addresses := siteAddresses(domains, site.EnableHTTPS, secureOnly)
 	fmt.Fprintf(output, "%s {\n", strings.Join(addresses, ", "))
 	if site.EnableLog {
 		output.WriteString("\tlog {\n")
@@ -100,19 +110,21 @@ func writeProxySite(output *strings.Builder, site proxysite.ProxySite) error {
 	} else if err := writeSiteHandlers(output, site, upstreams, "\t"); err != nil {
 		return err
 	}
-	if site.EnableHTTPS && site.ACMEChallengeType == "dns" {
+	if site.EnableHTTPS && site.CertificateType == "file" {
+		fmt.Fprintf(output, "\ttls %s %s {\n\t\tprotocols tls1.2 tls1.3\n\t}\n", quoteCaddyfile(site.ProxyOptions.CertificateFile), quoteCaddyfile(site.ProxyOptions.KeyFile))
+	} else if site.EnableHTTPS && site.ACMEChallengeType == "dns" {
 		if err := writeDNSIssuer(output, site); err != nil {
 			return err
 		}
 	}
 	if strings.TrimSpace(site.AdvancedJSON) != "" {
-		output.WriteString("\t# advanced_json 仅能在 JSON 视图中完整表达\n")
+		output.WriteString("\t# 历史扩展 JSON 仅保留原文，不参与生成\n")
 	}
 	output.WriteString("}\n\n")
 	return nil
 }
 
-func writeHTTPSRedirectSite(output *strings.Builder, domains []string) error {
+func writeHTTPSRedirectSite(output *strings.Builder, domains []string, code int) error {
 	location, err := httpsRedirectLocation()
 	if err != nil {
 		return err
@@ -125,7 +137,7 @@ func writeHTTPSRedirectSite(output *strings.Builder, domains []string) error {
 	for _, domain := range domains {
 		addresses = append(addresses, "http://"+domain)
 	}
-	fmt.Fprintf(output, "%s {\n\tredir %s 308\n}\n\n", strings.Join(addresses, ", "), location)
+	fmt.Fprintf(output, "%s {\n\tredir %s %d\n}\n\n", strings.Join(addresses, ", "), location, code)
 	return nil
 }
 
@@ -145,18 +157,23 @@ func writeSiteHandlers(output *strings.Builder, site proxysite.ProxySite, upstre
 	for _, key := range sortedKeys(responseHeaders) {
 		fmt.Fprintf(output, "%sheader %s %s\n", indent, key, quoteCaddyfile(responseHeaders[key]))
 	}
+	for _, prefix := range site.ProxyOptions.BlockedPrefixes {
+		fmt.Fprintf(output, "%srespond %s 404\n", indent, quoteCaddyfile(prefix+"*"))
+	}
 	if site.BasicAuthEnabled {
-		users, err := decodeStringMap(site.BasicAuthUsers)
+		users, err := BasicAuthUsers(site)
 		if err != nil {
 			return fmt.Errorf("解析 Basic Auth 用户失败: %w", err)
 		}
-		if len(users) > 0 {
+		if site.ProxyOptions.Realm != "" {
+			fmt.Fprintf(output, "%sbasic_auth bcrypt %s {\n", indent, quoteCaddyfile(site.ProxyOptions.Realm))
+		} else {
 			fmt.Fprintf(output, "%sbasic_auth {\n", indent)
-			for _, username := range sortedKeys(users) {
-				fmt.Fprintf(output, "%s\t%s %s\n", indent, quoteCaddyfile(username), users[username])
-			}
-			fmt.Fprintf(output, "%s}\n", indent)
 		}
+		for _, username := range sortedKeys(users) {
+			fmt.Fprintf(output, "%s\t%s %s\n", indent, quoteCaddyfile(username), users[username])
+		}
+		fmt.Fprintf(output, "%s}\n", indent)
 	}
 	switch site.SiteType {
 	case "static":
@@ -199,7 +216,9 @@ func writeReverseProxy(output *strings.Builder, site proxysite.ProxySite, upstre
 	if err != nil {
 		return fmt.Errorf("解析请求头失败: %w", err)
 	}
-	needsBlock := len(requestHeaders) > 0 || site.UpstreamType == "https"
+	options := site.ProxyOptions
+	transport := site.UpstreamType == "https" || options.DialSeconds > 0 || options.ReadSeconds > 0 || options.WriteSeconds > 0
+	needsBlock := len(requestHeaders) > 0 || transport || options.Stream
 	if !needsBlock {
 		output.WriteString("\n")
 		return nil
@@ -208,14 +227,27 @@ func writeReverseProxy(output *strings.Builder, site proxysite.ProxySite, upstre
 	for _, key := range sortedKeys(requestHeaders) {
 		fmt.Fprintf(output, "%s\theader_up %s %s\n", indent, key, quoteCaddyfile(requestHeaders[key]))
 	}
-	if site.UpstreamType == "https" {
+	if options.Stream {
+		fmt.Fprintf(output, "%s\tflush_interval -1\n", indent)
+	}
+	if transport {
 		fmt.Fprintf(output, "%s\ttransport http {\n", indent)
-		output.WriteString(indent + "\t\ttls\n")
-		if site.UpstreamTLSServerName != "" {
-			fmt.Fprintf(output, "%s\t\ttls_server_name %s\n", indent, quoteCaddyfile(site.UpstreamTLSServerName))
+		for _, setting := range []struct {
+			name    string
+			seconds int
+		}{{"dial_timeout", options.DialSeconds}, {"response_header_timeout", options.ReadSeconds}, {"read_timeout", options.ReadSeconds}, {"write_timeout", options.WriteSeconds}} {
+			if setting.seconds > 0 {
+				fmt.Fprintf(output, "%s\t\t%s %ds\n", indent, setting.name, setting.seconds)
+			}
 		}
-		if site.UpstreamTLSInsecureSkipVerify {
-			output.WriteString(indent + "\t\ttls_insecure_skip_verify\n")
+		if site.UpstreamType == "https" {
+			output.WriteString(indent + "\t\ttls\n")
+			if site.UpstreamTLSServerName != "" {
+				fmt.Fprintf(output, "%s\t\ttls_server_name %s\n", indent, quoteCaddyfile(site.UpstreamTLSServerName))
+			}
+			if site.UpstreamTLSInsecureSkipVerify {
+				output.WriteString(indent + "\t\ttls_insecure_skip_verify\n")
+			}
 		}
 		fmt.Fprintf(output, "%s\t}\n", indent)
 	}

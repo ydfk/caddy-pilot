@@ -52,7 +52,7 @@ func Summary(ctx context.Context, _ *struct{}) (*SummaryOutput, error) {
 	}
 
 	var latest configversion.ConfigVersion
-	result := db.DB.WithContext(ctx).Where("status IN ?", []string{service.ConfigStatusPublished, service.ConfigStatusRollback}).Order("version DESC").First(&latest)
+	result := db.DB.WithContext(ctx).Select("published_at").Where("status IN ?", []string{service.ConfigStatusPublished, service.ConfigStatusRollback}).Order("version DESC").First(&latest)
 	if result.Error == nil {
 		response.LastPublishTime = latest.PublishedAt
 	} else if !errors.Is(result.Error, gorm.ErrRecordNotFound) {

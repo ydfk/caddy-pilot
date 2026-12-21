@@ -343,9 +343,11 @@ export default function ProxySitesPage() {
                       <TableCell>
                         <Badge variant={site.enable_https ? "secondary" : "outline"}>
                           {site.enable_https
-                            ? site.certificate_type === "wildcard"
-                              ? "通配符"
-                              : "单域名"
+                            ? site.certificate_type === "file"
+                              ? "文件证书"
+                              : site.certificate_type === "wildcard"
+                                ? "通配符"
+                                : "单域名"
                             : "关闭"}
                         </Badge>
                       </TableCell>

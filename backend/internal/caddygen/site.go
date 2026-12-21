@@ -5,9 +5,30 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"go-fiber-starter/internal/model/proxysite"
 )
+
+// BasicAuthUsers 同时校验密码本解析结果与旧版站点保存的内联账号。
+func BasicAuthUsers(site proxysite.ProxySite) (map[string]string, error) {
+	if !site.BasicAuthEnabled {
+		return nil, nil
+	}
+	users, err := decodeStringMap(site.BasicAuthUsers)
+	if err != nil {
+		return nil, err
+	}
+	if len(users) == 0 {
+		return nil, fmt.Errorf("启用 Basic Auth 后请至少选择一个密码本账号")
+	}
+	for username, hash := range users {
+		if strings.TrimSpace(username) == "" || strings.TrimSpace(hash) == "" {
+			return nil, fmt.Errorf("Basic Auth 用户名和密码哈希不能为空")
+		}
+	}
+	return users, nil
+}
 
 func GenerateSiteRoute(site proxysite.ProxySite) (map[string]any, error) {
 	if site.ConfigMode == "custom" {
@@ -33,7 +54,7 @@ func GenerateSiteRoute(site proxysite.ProxySite) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("解析响应头失败: %w", err)
 	}
-	basicAuthUsers, err := decodeStringMap(site.BasicAuthUsers)
+	basicAuthUsers, err := BasicAuthUsers(site)
 	if err != nil {
 		return nil, fmt.Errorf("解析 Basic Auth 用户失败: %w", err)
 	}
@@ -48,6 +69,14 @@ func GenerateSiteRoute(site proxysite.ProxySite) (map[string]any, error) {
 		return nil, err
 	}
 
+	if prefixes := site.ProxyOptions.BlockedPrefixes; len(prefixes) > 0 {
+		paths := make([]string, len(prefixes))
+		for i, prefix := range prefixes {
+			paths[i] = prefix + "*"
+		}
+		block := map[string]any{"match": []map[string]any{{"path": paths}}, "handle": []map[string]any{{"handler": "static_response", "status_code": 404}}, "terminal": true}
+		routes = append([]map[string]any{block}, routes...)
+	}
 	return map[string]any{
 		"match": []map[string]any{matchers},
 		"handle": []map[string]any{{
@@ -133,8 +162,8 @@ func commonSiteHandlers(site proxysite.ProxySite, responseHeaders, basicAuthUser
 	if site.EnableGzip {
 		handlers = append(handlers, encodeHandler())
 	}
-	if site.BasicAuthEnabled && len(basicAuthUsers) > 0 {
-		handlers = append(handlers, basicAuthHandler(basicAuthUsers))
+	if site.BasicAuthEnabled {
+		handlers = append(handlers, basicAuthHandler(basicAuthUsers, site.ProxyOptions.Realm))
 	}
 	return handlers
 }
@@ -173,7 +202,22 @@ func reverseProxyHandler(site proxysite.ProxySite, upstreamValues []string, requ
 		upstreams = append(upstreams, map[string]string{"dial": upstreamDial(site.UpstreamType, upstream)})
 	}
 	handler := map[string]any{"handler": "reverse_proxy", "upstreams": upstreams}
-	if transport := upstreamTransport(site); transport != nil {
+	options := site.ProxyOptions
+	if options.Stream {
+		handler["flush_interval"] = -1
+	}
+	transport := upstreamTransport(site)
+	if options.DialSeconds > 0 || options.ReadSeconds > 0 || options.WriteSeconds > 0 {
+		if transport == nil {
+			transport = map[string]any{"protocol": "http"}
+		}
+		for name, seconds := range map[string]int{"dial_timeout": options.DialSeconds, "read_timeout": options.ReadSeconds, "response_header_timeout": options.ReadSeconds, "write_timeout": options.WriteSeconds} {
+			if seconds > 0 {
+				transport[name] = time.Duration(seconds) * time.Second
+			}
+		}
+	}
+	if transport != nil {
 		handler["transport"] = transport
 	}
 	if len(requestHeaders) > 0 {
@@ -224,7 +268,7 @@ func encodeHandler() map[string]any {
 	}
 }
 
-func basicAuthHandler(users map[string]string) map[string]any {
+func basicAuthHandler(users map[string]string, realm string) map[string]any {
 	usernames := make([]string, 0, len(users))
 	for username := range users {
 		usernames = append(usernames, username)
@@ -234,14 +278,15 @@ func basicAuthHandler(users map[string]string) map[string]any {
 	for _, username := range usernames {
 		accounts = append(accounts, map[string]string{"username": username, "password": users[username]})
 	}
-	return map[string]any{
-		"handler": "authentication",
-		"providers": map[string]any{"http_basic": map[string]any{
-			"accounts":   accounts,
-			"hash":       map[string]string{"algorithm": "bcrypt"},
-			"hash_cache": map[string]any{},
-		}},
+	provider := map[string]any{
+		"accounts":   accounts,
+		"hash":       map[string]string{"algorithm": "bcrypt"},
+		"hash_cache": map[string]any{},
 	}
+	if realm != "" {
+		provider["realm"] = realm
+	}
+	return map[string]any{"handler": "authentication", "providers": map[string]any{"http_basic": provider}}
 }
 
 func headerValues(headers map[string]string) map[string][]string {

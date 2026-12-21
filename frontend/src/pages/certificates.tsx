@@ -102,7 +102,9 @@ export default function CertificatesPage() {
       <Card>
         <CardHeader>
           <CardTitle>证书配置</CardTitle>
-          <CardDescription>通配符配置可直接在代理站点中选择。</CardDescription>
+          <CardDescription>
+            代理站点可以引用域名证书或通配符证书，验证方式和 DNS 账号随配置生效。
+          </CardDescription>
         </CardHeader>
         <CardContent>
           {profiles.length === 0 ? (
@@ -205,12 +207,14 @@ const issuanceLabels: Record<CertificateProfile["issuance_state"], string> = {
   issuing: "正在签发",
   failed: "签发失败",
   issued: "已签发",
+  partial: "部分签发",
   expiring: "即将到期",
   expired: "已过期",
 };
 
 function issuanceBadgeVariant(state: CertificateProfile["issuance_state"]) {
-  if (state === "failed" || state === "expired") return "destructive" as const;
+  if (state === "failed" || state === "expired" || state === "partial")
+    return "destructive" as const;
   if (state === "issued") return "secondary" as const;
   return "outline" as const;
 }
