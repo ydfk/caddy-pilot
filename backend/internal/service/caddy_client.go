@@ -44,6 +44,11 @@ func (client *CaddyClient) ValidateConfig(ctx context.Context, payload []byte) e
 func (manager *CaddyManager) ValidateConfig(ctx context.Context, payload []byte) error {
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
+	return manager.validateConfigLocked(ctx, payload)
+}
+
+// 调用方必须持有 manager.mu，确保校验期间核心和模块信息一致。
+func (manager *CaddyManager) validateConfigLocked(ctx context.Context, payload []byte) error {
 	if err := manager.Runtime.Modules.check(payload); err != nil {
 		return err
 	}

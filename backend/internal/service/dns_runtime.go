@@ -114,7 +114,7 @@ func (manager *CaddyManager) restartDNSLocked(ctx context.Context) error {
 	if err != nil {
 		return errors.New("活动配置无效，DNS 凭据尚未应用")
 	}
-	if err := manager.ValidateConfig(ctx, protected); err != nil {
+	if err := manager.validateConfigLocked(ctx, protected); err != nil {
 		return errors.New("新凭据未通过 Caddy 校验，原进程仍在运行")
 	}
 	oldEnv := manager.command.Env
