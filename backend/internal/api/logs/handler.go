@@ -38,6 +38,12 @@ func List(_ context.Context, input *ListInput) (*ListOutput, error) {
 		cursor = 0
 	}
 	entries, nextCursor, err := readFilteredEntries(file, cursor, input.Limit, func(entry Entry) bool {
+		if input.Source == "layer4" {
+			return entry.Message == "dial upstream"
+		}
+		if input.Source == "forward" {
+			return entry.Message == "handled request"
+		}
 		if input.Source != "dns" {
 			return true
 		}
@@ -48,6 +54,24 @@ func List(_ context.Context, input *ListInput) (*ListOutput, error) {
 	})
 	if err != nil {
 		return nil, huma.Error500InternalServerError("读取日志失败", err)
+	}
+	for i := range entries {
+		e := &entries[i]
+		switch input.Source {
+		case "layer4":
+			e.Message, e.Level = "上游拨号成功", "INFO"
+			if e.Fields["error"] != nil {
+				e.Message, e.Level = "上游拨号失败", "ERROR"
+			}
+			e.Fields = nil
+		case "forward":
+			status, _ := e.Fields["status"].(float64)
+			e.Message = "正向代理 · HTTP " + strconv.Itoa(int(status))
+			if status >= 400 {
+				e.Level = "ERROR"
+			}
+			e.Fields = map[string]any{"duration": e.Fields["duration"], "size": e.Fields["size"]}
+		}
 	}
 	return &ListOutput{Body: ListResponse{Entries: entries, NextCursor: nextCursor}}, nil
 }

@@ -96,7 +96,7 @@ func (r TransportRule) validateRegistry() error {
 }
 
 func (r TransportRule) authorized(handler map[string]any) []map[string]any {
-	chain := []map[string]any{{"handler": "vars", "log_skip": true}}
+	chain := []map[string]any{{"handler": "vars", "access_logger_names": []string{"forward"}}}
 	if r.Dynamic() {
 		// 每次 CONNECT 都重新校验真实对端，包括同一条 HTTP/2 连接上的新流。
 		chain = append(chain, map[string]any{
@@ -109,7 +109,10 @@ func (r TransportRule) authorized(handler map[string]any) []map[string]any {
 	return append(chain, handler)
 }
 func denyConnect(match map[string]any) map[string]any {
-	return map[string]any{"match": []map[string]any{match}, "terminal": true, "handle": []map[string]any{{"handler": "vars", "log_skip": true}, {"handler": "static_response", "status_code": 403}}}
+	return denyWithLog(match, map[string]any{"handler": "vars", "access_logger_names": []string{"forward"}})
+}
+func denyWithLog(match, logHandler map[string]any) map[string]any {
+	return map[string]any{"match": []map[string]any{match}, "terminal": true, "handle": []map[string]any{logHandler, {"handler": "static_response", "status_code": 403}}}
 }
 
 func (r TransportRule) registryRoutes() []map[string]any {

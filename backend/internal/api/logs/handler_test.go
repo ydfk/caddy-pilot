@@ -119,3 +119,27 @@ func TestDNSLogFilteringAndCredentialSanitizing(t *testing.T) {
 		t.Fatalf("DNS 日志字段或脱敏不正确: %+v", entries[0].Fields)
 	}
 }
+
+func TestProxyLogSources(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CADDYPILOT_LOG_DIR", dir)
+	for source, payload := range map[string]string{
+		"forward": `{"msg":"handled request","status":403,"request":{"headers":"private"}}
+`,
+		"layer4": `{"msg":"dial upstream","error":"failed","remote":"private"}
+{"msg":"closing half-closed connection"}
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, source+".log"), []byte(payload), 0600); err != nil {
+			t.Fatal(err)
+		}
+		result, err := List(context.Background(), &ListInput{Source: source, Limit: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries := result.Body.Entries
+		if len(entries) != 1 || entries[0].Level != "ERROR" || entries[0].Fields["request"] != nil || entries[0].Fields["remote"] != nil || result.Body.NextCursor != int64(len(payload)) {
+			t.Fatalf("%s 日志筛选、脱敏或游标不正确", source)
+		}
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	"go-fiber-starter/internal/model/dnsprovider"
 	"go-fiber-starter/internal/model/proxysite"
@@ -107,6 +108,7 @@ func GenerateWithTransport(sites []proxysite.ProxySite, rules []TransportRule, d
 	apps := map[string]any{"http": map[string]any{"servers": servers}}
 	layers := map[string]any{}
 	var excludedLogs []string
+	var forward, layer4 bool
 	groups := map[string][]map[string]any{}
 	for _, rule := range rules {
 		if !rule.Enabled {
@@ -117,7 +119,8 @@ func GenerateWithTransport(sites []proxysite.ProxySite, rules []TransportRule, d
 			return nil, fmt.Errorf("生成代理 %q 的 TLS 策略失败: %w", rule.Name, err)
 		}
 		if rule.Protocol == "forward" {
-			excludedLogs = append(excludedLogs, "http.handlers.forward_proxy")
+			forward = true
+			excludedLogs = append(excludedLogs, "http.handlers.forward_proxy", "http.log.access")
 			if !rule.Forward.Registry {
 				servers["forward-"+rule.ID] = rule.forwardServer(policy)
 				continue
@@ -131,7 +134,8 @@ func GenerateWithTransport(sites []proxysite.ProxySite, rules []TransportRule, d
 			}
 			continue
 		}
-		excludedLogs = append(excludedLogs, "layer4.matchers.remote_ip_list")
+		layer4 = true
+		excludedLogs = append(excludedLogs, "layer4.matchers.remote_ip_list", "layer4.handlers.proxy")
 		if rule.Listen == ":443" {
 			route := rule.layerRoute(directory, policy)
 			// TLS-ALPN-01 挑战交回 HTTPS 监听，由 Caddy 选择验证证书。
@@ -147,7 +151,9 @@ func GenerateWithTransport(sites []proxysite.ProxySite, rules []TransportRule, d
 		groups[listen] = append(groups[listen], rule.layerRoute(directory, policy))
 	}
 	if len(sharedRoutes) > 0 {
-		sharedRoutes = append(sharedRoutes, denyConnect(map[string]any{"method": []string{"CONNECT"}}))
+		// 未匹配仓库 SNI 的 CONNECT 不属于代理规则。
+		fallback := denyWithLog(map[string]any{"method": []string{"CONNECT"}}, map[string]any{"handler": "vars", "log_skip": true})
+		sharedRoutes = append(sharedRoutes, fallback)
 	}
 	if len(httpsRoutes)+len(sharedRoutes)+len(wrappers) > 0 {
 		httpsServer := siteServer(":443", append(sharedRoutes, httpsRoutes...), loggedDomains)
@@ -158,7 +164,15 @@ func GenerateWithTransport(sites []proxysite.ProxySite, rules []TransportRule, d
 		if len(wrappers) > 0 {
 			httpsServer["listener_wrappers"] = []map[string]any{{"wrapper": "layer4", "routes": wrappers}, {"wrapper": "tls"}}
 		}
+		if len(sharedRoutes) > 0 && httpsServer["logs"] == nil {
+			httpsServer["logs"] = map[string]any{}
+		}
 		servers["proxy-https"] = httpsServer
+	}
+	for name, server := range servers {
+		if strings.HasPrefix(name, "forward-") {
+			server.(map[string]any)["logs"] = map[string]any{"default_logger_name": "forward"}
+		}
 	}
 	slices.Sort(excludedLogs)
 	excludedLogs = slices.Compact(excludedLogs)
@@ -200,6 +214,13 @@ func GenerateWithTransport(sites []proxysite.ProxySite, rules []TransportRule, d
 			for _, item := range logging["logs"].(map[string]any) {
 				item.(map[string]any)["encoder"] = transportLogEncoder()
 			}
+		}
+		logs := logging["logs"].(map[string]any)
+		if forward {
+			logs["forward"] = proxyLog("forward", "http.log.access.forward", "INFO")
+		}
+		if layer4 {
+			logs["layer4"] = proxyLog("layer4", "layer4.handlers.proxy", "DEBUG")
 		}
 		config["logging"] = logging
 	}

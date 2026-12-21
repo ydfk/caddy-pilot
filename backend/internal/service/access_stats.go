@@ -30,6 +30,8 @@ type AccessStats struct {
 }
 
 type accessLogEntry struct {
+	Message   string  `json:"msg"`
+	Error     string  `json:"error"`
 	Timestamp float64 `json:"ts"`
 	Status    int     `json:"status"`
 	Size      int64   `json:"size"`
@@ -39,9 +41,13 @@ type accessLogEntry struct {
 }
 
 func LoadAccessStats(since time.Time, topLimit int) (AccessStats, error) {
+	return accessCache.load("access", since, topLimit)
+}
+
+func (cache *logCache) load(source string, since time.Time, topLimit int) (AccessStats, error) {
 	directory := environmentValue("CADDYPILOT_LOG_DIR", filepath.Join("data", "logs"))
-	accessCache.Lock()
-	defer accessCache.Unlock()
+	cache.Lock()
+	defer cache.Unlock()
 	files, err := os.ReadDir(directory)
 	if err != nil && !os.IsNotExist(err) {
 		return AccessStats{}, err
@@ -49,7 +55,7 @@ func LoadAccessStats(since time.Time, topLimit int) (AccessStats, error) {
 	next := make(map[string]*accessFile)
 	for _, entry := range files {
 		name := entry.Name()
-		if !isAccessLog(name) || !entry.Type().IsRegular() {
+		if !isAccessLog(name, source) || !entry.Type().IsRegular() {
 			continue
 		}
 		path := filepath.Join(directory, name)
@@ -60,12 +66,12 @@ func LoadAccessStats(since time.Time, topLimit int) (AccessStats, error) {
 		if err != nil {
 			return AccessStats{}, err
 		}
-		cached := accessCache.files[path]
+		cached := cache.files[path]
 		if cached == nil || !os.SameFile(stat, cached.stat) || stat.Size() < cached.stat.Size() || since.Before(cached.since) || (stat.Size() == cached.stat.Size() && !stat.ModTime().Equal(cached.stat.ModTime())) {
 			cached = &accessFile{buckets: make(map[accessBucket]SiteAccessStats)}
 		}
 		if cached.stat == nil || cached.stat.Size() != stat.Size() {
-			if err := cached.read(path, stat, since); err != nil {
+			if err := cached.read(path, stat, since, source); err != nil {
 				if os.IsNotExist(err) {
 					continue
 				}
@@ -74,7 +80,7 @@ func LoadAccessStats(since time.Time, topLimit int) (AccessStats, error) {
 		}
 		next[path] = cached
 	}
-	accessCache.files = next
+	cache.files = next
 	stats := AccessStats{TopSites: []SiteAccessStats{}}
 	bySite := make(map[string]SiteAccessStats)
 	for _, cached := range next {
@@ -121,25 +127,27 @@ type accessFile struct {
 	buckets map[accessBucket]SiteAccessStats
 }
 
-var accessCache struct {
+var accessCache, forwardCache, layerCache logCache
+
+type logCache struct {
 	sync.Mutex
 	files map[string]*accessFile
 }
 
-func isAccessLog(name string) bool {
+func isAccessLog(name, source string) bool {
 	name = strings.TrimSuffix(name, ".gz")
-	if name == "access.log" || strings.HasPrefix(name, "access-") && strings.HasSuffix(name, ".log") {
+	if name == source+".log" || strings.HasPrefix(name, source+"-") && strings.HasSuffix(name, ".log") {
 		return true
 	}
-	if !strings.HasPrefix(name, "access.log.") {
+	if !strings.HasPrefix(name, source+".log.") {
 		return false
 	}
-	_, err := strconv.Atoi(strings.TrimPrefix(name, "access.log."))
+	_, err := strconv.Atoi(strings.TrimPrefix(name, source+".log."))
 	return err == nil
 }
 
 // 只提交完整行的字节偏移，轮转或截断后按新文件重新统计。
-func (cached *accessFile) read(path string, stat os.FileInfo, since time.Time) error {
+func (cached *accessFile) read(path string, stat os.FileInfo, since time.Time, source string) error {
 	file, err := os.Open(path)
 	if err != nil {
 		return err
@@ -178,7 +186,23 @@ func (cached *accessFile) read(path string, stat os.FileInfo, since time.Time) e
 		if json.Unmarshal(scanner.Bytes(), &entry) != nil || entry.Timestamp <= 0 || time.Unix(int64(entry.Timestamp), 0).Before(since) {
 			continue
 		}
-		key := accessBucket{int64(entry.Timestamp), normalizeAccessHost(entry.Request.Host)}
+		host := normalizeAccessHost(entry.Request.Host)
+		failed := entry.Status >= 500
+		switch source {
+		case "forward":
+			if entry.Message != "handled request" {
+				continue
+			}
+			host = source
+			failed = entry.Status >= 400
+		case "layer4":
+			if entry.Message != "dial upstream" {
+				continue
+			}
+			host = source
+			failed = entry.Error != ""
+		}
+		key := accessBucket{int64(entry.Timestamp), host}
 		if key.host == "" {
 			continue
 		}
@@ -188,7 +212,7 @@ func (cached *accessFile) read(path string, stat os.FileInfo, since time.Time) e
 		}
 		value.RequestCount++
 		value.Bytes += entry.Size
-		if entry.Status >= 500 {
+		if failed {
 			value.ErrorCount++
 		}
 		delta[key] = value
@@ -214,4 +238,13 @@ func normalizeAccessHost(host string) string {
 		host = host[:index]
 	}
 	return strings.Trim(host, "[]")
+}
+
+func LoadProxyStats(since time.Time) (AccessStats, AccessStats, error) {
+	forward, err := forwardCache.load("forward", since, 0)
+	if err != nil {
+		return AccessStats{}, AccessStats{}, err
+	}
+	layer, err := layerCache.load("layer4", since, 0)
+	return forward, layer, err
 }

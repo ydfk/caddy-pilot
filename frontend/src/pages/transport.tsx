@@ -3,6 +3,7 @@ import { ArrowRight, Globe, Network, Pencil, Plus, RefreshCw, Trash2 } from "luc
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
+import { getDashboardSummary, type DashboardSummary } from "@/api/dashboard";
 import { getCaddyChangeStatus } from "@/api/caddy";
 import {
   loadTransport,
@@ -14,6 +15,7 @@ import {
   type TransportState,
 } from "@/api/transport";
 import { DeploymentPipeline } from "@/components/caddy/deployment-pipeline";
+import { ProxyStatsCard } from "@/components/transport/proxy-stats";
 import { PageHeader } from "@/components/page-header";
 import { RuleDialog } from "@/components/transport/rule-dialog";
 import { Button } from "@/components/ui/button";
@@ -21,6 +23,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 
 export default function TransportPage({ forward = false }: { forward?: boolean }) {
+  const [summary, setSummary] = useState<DashboardSummary>();
   const [state, setState] = useState<TransportState>();
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -33,6 +36,12 @@ export default function TransportPage({ forward = false }: { forward?: boolean }
   const ready = forward ? state?.modules.forward : state?.modules.layer4;
   const reload = useCallback(async () => {
     try {
+      void getDashboardSummary()
+        .then(setSummary)
+        .catch(() => {
+          setSummary(undefined);
+          toast.error("读取代理统计失败");
+        });
       const [next, status] = await Promise.all([loadTransport(), getCaddyChangeStatus()]);
       setState(next);
       setDirty(status.dirty);
@@ -106,6 +115,7 @@ export default function TransportPage({ forward = false }: { forward?: boolean }
           </>
         }
       />
+      <ProxyStatsCard forward={forward} stats={forward ? summary?.forward : summary?.layer4} />
       {error && (
         <div role="alert" className="text-sm text-destructive">
           {error}{" "}
@@ -142,10 +152,10 @@ export default function TransportPage({ forward = false }: { forward?: boolean }
           <DeploymentPipeline key={state.draft.revision} dirty={dirty} onPublished={reload} />
           <CardContent className="pt-5">
             <div className="mb-4 flex items-center justify-between gap-3">
-              <h2 className="font-semibold">
-                规则草稿{" "}
+              <h2 className="flex items-center gap-2 font-semibold">
+                代理规则
                 <span className="text-sm font-normal text-muted-foreground">
-                  {rules.filter((rule) => rule.enabled).length} / {rules.length} 启用
+                  共 {rules.length} 条
                 </span>
               </h2>
               <Link className="text-sm text-primary hover:underline" to="/caddy">

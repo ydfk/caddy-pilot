@@ -14,7 +14,15 @@ import (
 	"gorm.io/gorm"
 )
 
+type ProxyStats struct {
+	Total   int   `json:"total"`
+	Enabled int   `json:"enabled"`
+	Count   int64 `json:"count_24h"`
+	Failed  int64 `json:"failed_24h"`
+}
 type SummaryResponse struct {
+	Forward           ProxyStats `json:"forward"`
+	Layer4            ProxyStats `json:"layer4"`
 	SiteCount         int64      `json:"site_count"`
 	EnabledSiteCount  int64      `json:"enabled_site_count"`
 	DisabledSiteCount int64      `json:"disabled_site_count"`
@@ -63,7 +71,28 @@ func Summary(ctx context.Context, _ *struct{}) (*SummaryOutput, error) {
 		client = managed.Admin
 	}
 	response.CaddyOnline = client.GetStatus(ctx) == nil
-	accessStats, err := service.LoadAccessStats(time.Now().Add(-24*time.Hour), 5)
+	draft, err := service.LoadTransport(db.DB.WithContext(ctx))
+	if err != nil {
+		return nil, huma.Error500InternalServerError("读取代理规则失败", err)
+	}
+	for _, rule := range draft.Rules {
+		stats := &response.Layer4
+		if rule.Protocol == "forward" {
+			stats = &response.Forward
+		}
+		stats.Total++
+		if rule.Enabled {
+			stats.Enabled++
+		}
+	}
+	since := time.Now().Add(-24 * time.Hour)
+	forward, layer4, err := service.LoadProxyStats(since)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("读取代理统计失败", err)
+	}
+	response.Forward.Count, response.Forward.Failed = forward.RequestCount, forward.ErrorCount
+	response.Layer4.Count, response.Layer4.Failed = layer4.RequestCount, layer4.ErrorCount
+	accessStats, err := service.LoadAccessStats(since, 5)
 	if err != nil {
 		return nil, huma.Error500InternalServerError("读取访问统计失败", err)
 	}

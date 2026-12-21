@@ -20,15 +20,15 @@ import (
 func sharedTestAddress(t *testing.T) string {
 	t.Helper()
 	for i := 0; i < 64; i++ {
-		socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		listener, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
-		addr := socket.LocalAddr().String()
-		listener, err := net.Listen("tcp4", addr)
-		socket.Close()
+		addr := listener.Addr().String()
+		socket, err := net.ListenPacket("udp4", addr)
+		listener.Close()
 		if err == nil {
-			listener.Close()
+			socket.Close()
 			return addr
 		}
 	}
@@ -60,6 +60,9 @@ func TestRegistryConstraints(t *testing.T) {
 func TestGeneratedRegistry(t *testing.T) {
 	dir := t.TempDir()
 	lab := os.Getenv("CADDYPILOT_DIND_TEST_DIR")
+	if lab == "" {
+		t.Setenv("CADDYPILOT_LOG_DIR", dir)
+	}
 	if lab != "" {
 		if err := os.Mkdir(lab, 0700); err != nil {
 			t.Fatal(err)
@@ -112,7 +115,6 @@ func TestGeneratedRegistry(t *testing.T) {
 		routes := server["routes"].([]any)
 		routes[len(routes)-1].(map[string]any)["handle"] = []any{map[string]any{"handler": "static_response", "body": "website"}}
 		server["logs"] = map[string]any{}
-		routes[0].(map[string]any)["handle"].([]any)[0].(map[string]any)["log_skip"] = false
 		payload, _ := json.Marshal(config)
 		if err := os.WriteFile(filepath.Join(dir, "lab.json"), payload, 0600); err != nil {
 			t.Fatal(err)
@@ -169,6 +171,10 @@ func TestGeneratedRegistry(t *testing.T) {
 		}
 	}
 	verify()
+	logged, err := os.ReadFile(filepath.Join(dir, "forward.log"))
+	if err != nil || bytes.Count(logged, []byte("handled request")) != 4 || bytes.Contains(logged, []byte("ghcr.io")) {
+		t.Fatalf("仓库代理日志分流错误，记录数 %d: %v", bytes.Count(logged, []byte("handled request")), err)
+	}
 	reload := func(raw []byte) int {
 		resp, err := http.Post("http://"+admin+"/load", "application/json", bytes.NewReader(raw))
 		if err != nil {

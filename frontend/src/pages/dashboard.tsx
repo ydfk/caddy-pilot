@@ -13,6 +13,7 @@ import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
 import { getDashboardSummary, type DashboardSummary } from "@/api/dashboard";
+import { ProxyStatsCard } from "@/components/transport/proxy-stats";
 import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -61,6 +62,10 @@ export default function DashboardPage() {
         ))}
       </div>
 
+      <div className="grid gap-4 lg:grid-cols-2">
+        <ProxyStatsCard forward stats={summary?.forward} />
+        <ProxyStatsCard forward={false} stats={summary?.layer4} />
+      </div>
       <div className="grid gap-4 lg:grid-cols-2">
         <Card className="lg:col-span-2">
           <CardHeader className="flex-row items-start justify-between gap-4">

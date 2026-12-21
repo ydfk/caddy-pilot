@@ -1,6 +1,6 @@
 import { apiRequest } from "./client";
 
-export type LogSource = "system" | "caddy" | "dns" | "access";
+export type LogSource = "system" | "caddy" | "dns" | "access" | "forward" | "layer4";
 export type LogEntry = {
   id: string;
   timestamp?: string;

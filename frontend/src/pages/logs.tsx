@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CirclePause, CirclePlay, RefreshCw, Search, Trash2 } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { listLogs, type LogEntry, type LogSource } from "@/api/logs";
@@ -18,7 +19,27 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 export default function LogsPage() {
-  const [source, setSource] = useState<LogSource>("system");
+  const [params, setParams] = useSearchParams();
+  const tab = params.get("source");
+  const source =
+    tab === "forward" || tab === "layer4" || tab === "dns" || tab === "access" || tab === "caddy"
+      ? tab
+      : "system";
+  return (
+    <LogStream
+      key={source}
+      source={source}
+      onSourceChange={(value) => setParams({ source: value }, { replace: true })}
+    />
+  );
+}
+function LogStream({
+  source,
+  onSourceChange,
+}: {
+  source: LogSource;
+  onSourceChange: (value: string) => void;
+}) {
   const [entries, setEntries] = useState<LogEntry[]>([]);
   const [cursor, setCursor] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -73,12 +94,14 @@ export default function LogsPage() {
       <Card className="overflow-hidden border-primary/20">
         <CardHeader className="border-b bg-primary/[0.035] p-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <Tabs value={source} onValueChange={(value) => setSource(value as LogSource)}>
-              <TabsList>
+            <Tabs value={source} onValueChange={onSourceChange}>
+              <TabsList className="h-auto flex-wrap">
                 <TabsTrigger value="system">系统日志</TabsTrigger>
                 <TabsTrigger value="caddy">Caddy 日志</TabsTrigger>
                 <TabsTrigger value="dns">DNS Provider</TabsTrigger>
                 <TabsTrigger value="access">站点访问</TabsTrigger>
+                <TabsTrigger value="forward">正向代理</TabsTrigger>
+                <TabsTrigger value="layer4">四层代理</TabsTrigger>
               </TabsList>
             </Tabs>
             <div className="flex flex-wrap gap-2">
@@ -131,6 +154,14 @@ export default function LogsPage() {
           </div>
         </CardHeader>
         <CardContent className="p-0">
+          {(source === "forward" || source === "layer4") && (
+            <div className="px-4 py-2 text-xs text-muted-foreground">
+              {source === "forward"
+                ? "记录代理请求的 HTTP 状态、耗时（秒）及响应大小（字节），不含隧道流量。"
+                : "每次连接上游记录一次拨号结果，包含重试，不代表实时连接数。"}{" "}
+              发布包含日志配置的规则后开始记录。
+            </div>
+          )}
           {source === "dns" ? (
             <div className="border-b bg-amber-500/5 px-3 py-2 text-xs text-muted-foreground">
               DNS Provider 审计日志会记录域名、记录名称、类型和 TXT 值，但不会记录

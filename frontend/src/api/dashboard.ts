@@ -1,6 +1,9 @@
 import { apiRequest } from "./client";
 
+export type ProxyStats = { total: number; enabled: number; count_24h: number; failed_24h: number };
 export type DashboardSummary = {
+  forward: ProxyStats;
+  layer4: ProxyStats;
   site_count: number;
   enabled_site_count: number;
   disabled_site_count: number;

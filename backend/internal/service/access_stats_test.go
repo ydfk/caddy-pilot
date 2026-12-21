@@ -29,3 +29,28 @@ func TestLoadAccessStats(t *testing.T) {
 		t.Fatalf("热门站点不正确: %+v", stats.TopSites)
 	}
 }
+
+func TestProxyStatsSeparatedAndRotated(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CADDYPILOT_LOG_DIR", dir)
+	for name, lines := range map[string]string{
+		"forward.log": `{"ts":120,"msg":"handled request","status":407}
+{"ts":80,"msg":"handled request","status":502}
+`,
+		"forward-1.log": `{"ts":110,"msg":"handled request","status":200}
+`,
+		"layer4.log": `{"ts":130,"msg":"dial upstream","error":"failed"}
+{"ts":135,"msg":"closing half-closed connection"}
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(lines), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		f, l, err := LoadProxyStats(time.Unix(100, 0))
+		if err != nil || f.RequestCount != 2 || f.ErrorCount != 1 || l.RequestCount != 1 || l.ErrorCount != 1 {
+			t.Fatalf("统计不符 %+v %+v %v", f, l, err)
+		}
+	}
+}

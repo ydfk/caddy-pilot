@@ -36,6 +36,7 @@ func TestTransportCaddyIntegration(t *testing.T) {
 		t.Skip("未指定带代理模块的 Caddy")
 	}
 	dir := t.TempDir()
+	t.Setenv("CADDYPILOT_LOG_DIR", dir)
 	t.Setenv("CADDYPILOT_MANAGE_ADDR", transportTestAddress(t))
 	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"} {
 		t.Setenv(key, "")
@@ -216,5 +217,28 @@ func TestTransportCaddyIntegration(t *testing.T) {
 	buf := make([]byte, 4)
 	if _, err := conn.Read(buf); err != nil || string(buf) != "echo" {
 		t.Fatalf("UDP 转发失败: %v", err)
+	}
+	// 关闭本地上游，确认失败拨号只记录结果，不泄露地址。
+	secure.Close()
+	if _, err := request("other.example.com"); err == nil {
+		t.Fatal("上游关闭后仍然可用")
+	}
+	for _, name := range []string{"forward", "layer4"} {
+		raw, err := os.ReadFile(filepath.Join(dir, name+".log"))
+		if err != nil || len(raw) == 0 {
+			t.Fatalf("%s 日志为空: %v", name, err)
+		}
+		if bytes.Contains(raw, []byte("127.0.0.1")) || bytes.Contains(raw, []byte("test-only")) || bytes.Contains(raw, []byte("Proxy-Authorization")) {
+			t.Fatalf("%s 日志未脱敏", name)
+		}
+		if name == "layer4" && !bytes.Contains(raw, []byte(`"error":"failed"`)) {
+			t.Error("缺少脱敏后的失败记录")
+		}
+		if name == "layer4" && bytes.Count(raw, []byte("dial upstream")) < 3 {
+			t.Error("缺少 TCP 或 UDP 拨号日志")
+		}
+		if name == "forward" && !bytes.Contains(raw, []byte(`"status":407`)) {
+			t.Error("未记录认证失败")
+		}
 	}
 }
