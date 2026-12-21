@@ -12,6 +12,10 @@ import (
 const UploadPath = "/api/caddy/upload"
 
 func RegisterRoutes(api huma.API) {
+	register(api, huma.Operation{OperationID: "test-transport", Method: http.MethodPost, Path: "/api/caddy/transport/test", Summary: "测试已发布的本机监听"}, TestTransportConnection)
+	register(api, huma.Operation{OperationID: "get-transport", Method: http.MethodGet, Path: "/api/caddy/transport", Summary: "读取四层和正向代理草稿"}, Transport)
+	register(api, huma.Operation{OperationID: "save-transport", Method: http.MethodPut, Path: "/api/caddy/transport", Summary: "保存四层和正向代理草稿"}, SaveTransport)
+	register(api, huma.Operation{OperationID: "refresh-transport-ddns", Method: http.MethodPost, Path: "/api/caddy/transport/refresh", Summary: "刷新已发布的 DDNS 白名单"}, RefreshDDNS)
 	register(api, huma.Operation{OperationID: "get-caddy-status", Method: http.MethodGet, Path: "/api/caddy/status", Summary: "获取 Caddy 状态"}, Status)
 	register(api, huma.Operation{OperationID: "get-caddy-version", Method: http.MethodGet, Path: "/api/caddy/version", Summary: "获取 Caddy 版本与更新信息"}, Version)
 	register(api, huma.Operation{OperationID: "get-caddy-settings", Method: http.MethodGet, Path: "/api/caddy/settings", Summary: "获取 Caddy 更新源设置"}, Settings)

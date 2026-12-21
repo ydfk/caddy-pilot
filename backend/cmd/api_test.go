@@ -23,6 +23,7 @@ func TestOpenAPIContainsCaddyPilotRoutes(t *testing.T) {
 		"/api/proxy-sites:", "/api/caddy/publish:",
 		"/api/proxy-sites/preview:", "/api/proxy-sites/import/nginx:",
 		"/api/caddy/settings:",
+		"/api/caddy/transport:", "/api/caddy/transport/refresh:",
 		"/api/caddy/upload:", "/api/caddy/update-tasks/current:",
 		"/api/logs:",
 		"/api/system/info:",

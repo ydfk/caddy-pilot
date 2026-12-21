@@ -16,6 +16,14 @@ func ValidateCaddyfile(ctx context.Context, payload []byte) error {
 }
 
 func ValidateCaddyConfig(ctx context.Context, payload []byte) error {
+	return validateWithBinary(ctx, caddyBinary(), payload)
+}
+func validateWithBinary(ctx context.Context, binary string, payload []byte) error {
+	if bytes.Contains(payload, []byte("remote_ip_list")) {
+		if err := os.MkdirAll(allowListDirectory(), 0700); err != nil {
+			return err
+		}
+	}
 	file, err := os.CreateTemp("", "caddypilot-*.json")
 	if err != nil {
 		return fmt.Errorf("创建 Caddy 配置校验文件失败: %w", err)
@@ -32,7 +40,7 @@ func ValidateCaddyConfig(ctx context.Context, payload []byte) error {
 
 	validationContext, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	command := exec.CommandContext(validationContext, caddyBinary(), "validate", "--config", path)
+	command := exec.CommandContext(validationContext, binary, "validate", "--config", path)
 	command.Env = dnsEnvironment()
 	output, err := command.CombinedOutput()
 	if err != nil {

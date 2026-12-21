@@ -17,20 +17,21 @@ import (
 
 const (
 	DefaultCaddyVersion     = "2.11.4"
-	DefaultCaddyDownloadURL = "https://caddyserver.com/api/download?os={os}&arch={arch}&p=github.com/caddy-dns/alidns&p=github.com/caddy-dns/cloudflare&v={version}"
+	DefaultCaddyDownloadURL = "https://caddyserver.com/api/download?os={os}&arch={arch}&p=github.com/caddy-dns/alidns&p=github.com/caddy-dns/cloudflare&p=github.com/mholt/caddy-l4&p=github.com/caddyserver/forwardproxy&v={version}"
 	DefaultCaddyChecksumURL = ""
 	MaxCaddyUploadSize      = 128 << 20
 )
 
 type CaddyInstaller struct {
-	RuntimeDir  string
-	HTTPClient  HTTPDoer
-	GOOS        string
-	GOARCH      string
-	DownloadURL string
-	ChecksumURL string
-	Progress    func(CaddyUpdateProgress)
-	RetryDelay  time.Duration
+	RuntimeDir   string
+	HTTPClient   HTTPDoer
+	GOOS         string
+	GOARCH       string
+	DownloadURL  string
+	ChecksumURL  string
+	Progress     func(CaddyUpdateProgress)
+	RetryDelay   time.Duration
+	activeConfig []byte
 }
 
 func NewCaddyInstaller() *CaddyInstaller {
@@ -46,7 +47,7 @@ func NewCaddyInstaller() *CaddyInstaller {
 
 func (installer *CaddyInstaller) Ensure(ctx context.Context) (CaddyRuntimeInfo, error) {
 	if selected, ok := installer.selectedBinary(); ok {
-		if runtimeInfo, err := inspectCaddyBinary(ctx, selected); err == nil {
+		if runtimeInfo, err := inspectRuntime(ctx, selected, false); err == nil {
 			return runtimeInfo, nil
 		}
 	}
@@ -105,7 +106,8 @@ func (installer *CaddyInstaller) Install(ctx context.Context, version string) (C
 	}
 	target := installer.versionedBinary(version)
 	if _, err := os.Stat(target); err == nil {
-		if runtimeInfo, inspectErr := inspectCaddyBinary(ctx, target); inspectErr == nil {
+		if runtimeInfo, inspectErr := inspectCaddyBinary(ctx, target); inspectErr == nil && runtimeInfo.Modules.check(installer.activeConfig) == nil &&
+			runtimeInfo.Modules.complete() {
 			return runtimeInfo, nil
 		}
 	}
@@ -131,10 +133,7 @@ func (installer *CaddyInstaller) Install(ctx context.Context, version string) (C
 		return installer.installPackage(ctx, archivePath, installer.binaryName())
 	}
 	installer.report(CaddyUpdateProgress{Stage: "installing"})
-	if err := installer.extractBinary(archivePath, target); err != nil {
-		return CaddyRuntimeInfo{}, err
-	}
-	return inspectCaddyBinary(ctx, target)
+	return installer.installPackage(ctx, archivePath, installer.archiveName(version))
 }
 
 func (installer *CaddyInstaller) isDirectBinaryDownload() bool {
@@ -149,7 +148,7 @@ func (installer *CaddyInstaller) Select(version string) error {
 	if err := os.MkdirAll(installer.RuntimeDir, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(installer.selectionPath(), []byte(version), 0o644)
+	return writeFileAtomic(installer.selectionPath(), []byte(version), 0o644)
 }
 
 func (installer *CaddyInstaller) binaryCandidates() []string {
@@ -231,7 +230,27 @@ func (installer *CaddyInstaller) installPackage(ctx context.Context, packagePath
 	if err != nil {
 		return CaddyRuntimeInfo{}, fmt.Errorf("校验 Caddy 失败: %w", err)
 	}
+	if !runtimeInfo.Modules.complete() {
+		return CaddyRuntimeInfo{}, fmt.Errorf("安装包缺少完整的 caddy-l4、remote_ip_list、监听包装器、expression 或 forwardproxy 模块")
+	}
+	// 同版本上传也可能覆盖正在使用的文件，写入前先核对活动配置依赖。
+	if err := runtimeInfo.Modules.check(installer.activeConfig); err != nil {
+		return CaddyRuntimeInfo{}, err
+	}
+	if len(installer.activeConfig) > 0 {
+		if err := validateWithBinary(ctx, candidate, installer.activeConfig); err != nil {
+			return CaddyRuntimeInfo{}, err
+		}
+	}
 	target := installer.versionedBinary(runtimeInfo.Version)
+	if current, ok := installer.selectedBinary(); ok && samePath(target, current) {
+		// 同版本不同模块的构建必须并存，启动失败时仍能运行原文件。
+		location, err := os.MkdirTemp(filepath.Dir(directory), runtimeInfo.Version+"-build-")
+		if err != nil {
+			return CaddyRuntimeInfo{}, err
+		}
+		target = filepath.Join(location, installer.binaryName())
+	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return CaddyRuntimeInfo{}, err
 	}
@@ -250,13 +269,6 @@ func (installer *CaddyInstaller) report(progress CaddyUpdateProgress) {
 	if installer.Progress != nil {
 		installer.Progress(progress)
 	}
-}
-
-func (installer *CaddyInstaller) extractBinary(archivePath, destination string) error {
-	if installer.GOOS == "windows" {
-		return extractCaddyZip(archivePath, destination, installer.binaryName())
-	}
-	return extractCaddyTarGzip(archivePath, destination, installer.binaryName())
 }
 
 func (installer *CaddyInstaller) downloadURL(version string) string {

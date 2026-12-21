@@ -9,6 +9,7 @@ import (
 	"go-fiber-starter/internal/caddygen"
 	"go-fiber-starter/internal/model/configversion"
 	"go-fiber-starter/internal/model/proxysite"
+	"go-fiber-starter/internal/model/systemsetting"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -170,7 +171,7 @@ func configServiceTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
-	if err := database.AutoMigrate(&proxysite.ProxySite{}, &configversion.ConfigVersion{}); err != nil {
+	if err := database.AutoMigrate(&proxysite.ProxySite{}, &configversion.ConfigVersion{}, &systemsetting.Setting{}); err != nil {
 		t.Fatalf("迁移测试数据库失败: %v", err)
 	}
 	return database

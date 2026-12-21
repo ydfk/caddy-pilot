@@ -5,6 +5,7 @@ import (
 	"time"
 
 	model "go-fiber-starter/internal/model/configversion"
+	"go-fiber-starter/internal/service"
 )
 
 type VersionIDInput struct {
@@ -51,7 +52,7 @@ func newVersionDetail(version model.ConfigVersion) VersionDetail {
 	return VersionDetail{
 		VersionSummary: newVersionSummary(version),
 		BusinessConfig: safeRawJSON(version.BusinessConfig),
-		CaddyJSON:      safeRawJSON(version.CaddyJSON),
+		CaddyJSON:      safeRawJSON(string(service.PublicVersionConfig(version.CaddyJSON))),
 		Caddyfile:      caddyfile,
 		ErrorMessage:   version.ErrorMessage,
 	}

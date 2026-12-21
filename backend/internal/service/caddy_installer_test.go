@@ -19,7 +19,7 @@ func TestCaddyInstallerBuildsPlatformDownloadURL(t *testing.T) {
 		DownloadURL: DefaultCaddyDownloadURL,
 		ChecksumURL: DefaultCaddyChecksumURL,
 	}
-	want := "https://caddyserver.com/api/download?os=windows&arch=amd64&p=github.com/caddy-dns/alidns&p=github.com/caddy-dns/cloudflare&v=2.11.4"
+	want := "https://caddyserver.com/api/download?os=windows&arch=amd64&p=github.com/caddy-dns/alidns&p=github.com/caddy-dns/cloudflare&p=github.com/mholt/caddy-l4&p=github.com/caddyserver/forwardproxy&v=2.11.4"
 	if got := installer.downloadURL("2.11.4"); got != want {
 		t.Fatalf("下载地址不正确: %s", got)
 	}

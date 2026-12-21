@@ -46,6 +46,18 @@ export function RuntimeCard({
   onUploadVersion,
   onSaveSettings,
 }: Props) {
+  const modules = version?.modules;
+  const missingModules =
+    modules &&
+    (!modules.layer4 ||
+      !modules.ddns ||
+      !modules.forward ||
+      !modules.listener ||
+      !modules.expression);
+  const canReinstall =
+    missingModules &&
+    version?.download_url.includes("github.com/mholt/caddy-l4") &&
+    version.download_url.includes("github.com/caddyserver/forwardproxy");
   return (
     <Card className="overflow-hidden border-primary/20">
       <CardHeader className="border-b bg-primary/[0.035]">
@@ -70,7 +82,9 @@ export function RuntimeCard({
         <div className="grid gap-3 rounded-xl border p-4 md:grid-cols-[1fr_auto] md:items-center">
           <div className="grid gap-3 sm:grid-cols-3">
             <RuntimeValue label="服务状态">
-              <span className={`size-2 rounded-full ${status?.online ? "bg-emerald-500" : "bg-destructive"}`} />
+              <span
+                className={`size-2 rounded-full ${status?.online ? "bg-emerald-500" : "bg-destructive"}`}
+              />
               <strong>{status?.online ? "在线" : "离线"}</strong>
             </RuntimeValue>
             <RuntimeValue label="当前版本">
@@ -103,7 +117,11 @@ export function RuntimeCard({
           </div>
           <div className="flex flex-wrap gap-2 md:justify-end">
             <OnlineUpdateButton
-              disabled={!version?.update_available || !version.latest_version || updatingVersion}
+              disabled={
+                !version?.latest_version ||
+                (!version.update_available && !canReinstall) ||
+                updatingVersion
+              }
               updating={updatingVersion}
               target={version?.latest_version}
               onUpdate={onUpdateVersion}
@@ -112,9 +130,32 @@ export function RuntimeCard({
           </div>
         </div>
 
+        {version?.binary_path && (
+          <p className="break-all text-xs text-muted-foreground">
+            当前内核文件 <code>{version.binary_path}</code>
+          </p>
+        )}
+        {modules && (
+          <div className="flex flex-wrap gap-2">
+            {(
+              [
+                ["四层代理", modules.layer4],
+                ["四层动态白名单", modules.ddns],
+                ["共享 SNI", modules.listener],
+                ["仓库域名匹配", modules.expression],
+                ["正向代理", modules.forward],
+              ] as const
+            ).map(([label, installed]) => (
+              <Badge key={label} variant={installed ? "secondary" : "outline"}>
+                {label} · {installed ? "已安装" : "未安装"}
+              </Badge>
+            ))}
+          </div>
+        )}
         <p className="text-xs text-muted-foreground">
           上传包须匹配当前系统与 amd64 架构，并包含 <code>dns.providers.alidns</code> 和{" "}
-          <code>dns.providers.cloudflare</code> 模块。
+          <code>dns.providers.cloudflare</code> 模块。四层代理和正向代理另需 <code>caddy-l4</code>{" "}
+          和 <code>forwardproxy</code>。
         </p>
         {version?.error_message ? (
           <p className="rounded-lg border border-dashed p-3 text-xs text-destructive">
@@ -150,7 +191,7 @@ function OnlineUpdateButton({
         <AlertDialogHeader>
           <AlertDialogTitle>更新托管 Caddy？</AlertDialogTitle>
           <AlertDialogDescription>
-            系统会断点下载并校验 SHA-512，安装成功后保留当前配置重启 Caddy。
+            安装成功后将保留当前配置并重启 Caddy，现有连接可能短暂中断。请在维护时段操作。
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

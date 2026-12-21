@@ -55,6 +55,7 @@ func run() error {
 		return fmt.Errorf("托管 Caddy 启动失败: %w", err)
 	}
 	service.SetManagedCaddy(manager)
+	go service.WatchAllowLists(ctx, db.DB)
 	logger.Info("托管 Caddy 已启动: %s (%s)", runtimeInfo.Version, runtimeInfo.BinaryPath)
 
 	app := newApp()

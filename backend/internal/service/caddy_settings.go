@@ -16,6 +16,7 @@ const (
 	caddyDownloadURLKey         = "caddy.download_url"
 	caddyChecksumURLKey         = "caddy.checksum_url"
 	legacyAliDNSDownloadURL     = "https://caddyserver.com/api/download?os={os}&arch={arch}&p=github.com/caddy-dns/alidns&v={version}"
+	legacyDualDNSDownloadURL    = "https://caddyserver.com/api/download?os={os}&arch={arch}&p=github.com/caddy-dns/alidns&p=github.com/caddy-dns/cloudflare&v={version}"
 	legacyCaddyPilotDownloadURL = "https://github.com/ydfk/caddy-pilot/releases/latest/download/caddy_{version}_{os}_{arch}.{ext}"
 	legacyCaddyPilotChecksumURL = "https://github.com/ydfk/caddy-pilot/releases/latest/download/sha512sums.txt"
 )
@@ -55,7 +56,7 @@ func LoadCaddySettings(database *gorm.DB) (CaddySettings, error) {
 	switch {
 	case isCaddyPilotDefaultSettings(settings):
 		settings = DefaultCaddySettings()
-	case settings.DownloadURL == legacyAliDNSDownloadURL:
+	case settings.DownloadURL == legacyAliDNSDownloadURL || settings.DownloadURL == legacyDualDNSDownloadURL:
 		settings.DownloadURL = DefaultCaddyDownloadURL
 	default:
 		return settings, nil

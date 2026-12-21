@@ -12,6 +12,7 @@ import "./index.css";
 
 const LoginPage = lazy(() => import("./pages/login"));
 const ProxySitesPage = lazy(() => import("./pages/proxy-sites"));
+const TransportPage = lazy(() => import("./pages/transport"));
 const ProxySiteFormPage = lazy(() => import("./pages/proxy-sites/form"));
 const ConfigVersionDetailPage = lazy(() => import("./pages/config-versions/detail"));
 const DashboardPage = lazy(() => import("./pages/dashboard"));
@@ -32,6 +33,8 @@ const router = createBrowserRouter([
         element: <Layout />,
         children: [
           { index: true, element: <App /> },
+          { path: "layer4", element: <TransportPage key="layer4" /> },
+          { path: "forward-proxy", element: <TransportPage key="forward" forward /> },
           {
             path: "dashboard",
             element: <DashboardPage />,

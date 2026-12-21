@@ -68,7 +68,11 @@ func (service *ConfigService) PreviewCaddyfile(ctx context.Context) ([]byte, err
 	if err := ValidateCaddyfile(ctx, payload); err != nil {
 		return nil, err
 	}
-	return payload, nil
+	raw, err := service.generateTransport(ctx, sites)
+	if err != nil {
+		return nil, err
+	}
+	return markTransportPreview(payload, raw), nil
 }
 
 func (service *ConfigService) ChangeStatus(ctx context.Context) (ConfigChangeStatus, error) {
@@ -90,7 +94,15 @@ func (service *ConfigService) ChangeStatus(ctx context.Context) (ConfigChangeSta
 		return ConfigChangeStatus{}, fmt.Errorf("读取最近发布配置失败: %w", err)
 	}
 	if result.RowsAffected == 0 {
-		return ConfigChangeStatus{Dirty: len(sites) > 0, State: "no_version"}, nil
+		draft, err := readTransport(service.DB.WithContext(ctx))
+		if err != nil {
+			return ConfigChangeStatus{}, err
+		}
+		dirty := len(sites) > 0
+		for _, rule := range draft.Rules {
+			dirty = dirty || rule.Enabled
+		}
+		return ConfigChangeStatus{Dirty: dirty, State: "no_version"}, nil
 	}
 	latestDigest := latest.ConfigDigest
 	if latestDigest == "" {
@@ -160,12 +172,16 @@ func (service *ConfigService) Publish(ctx context.Context, reason string) (confi
 	if err := service.resolveDependencies(ctx, sites); err != nil {
 		return configversion.ConfigVersion{}, err
 	}
-	caddyJSON, generateErr := caddygen.Generate(sites)
+	caddyJSON, generateErr := service.generateTransport(ctx, sites)
 	caddyfile, caddyfileErr := caddygen.GenerateCaddyfile(sites)
+	caddyfile = markTransportPreview(caddyfile, caddyJSON)
 	var validationErr error
 	if generateErr == nil && caddyfileErr == nil && service.Caddy != nil {
 		// 先校验候选配置，避免无效草稿触发不必要的凭据重载。
-		validationErr = service.Caddy.ValidateConfig(ctx, caddyJSON)
+		validationErr = refreshAllowLists(ctx, service.DB, caddyJSON, true)
+		if validationErr == nil {
+			validationErr = service.Caddy.ValidateConfig(ctx, caddyJSON)
+		}
 		if validationErr == nil {
 			if err := prepareDNSForConfig(service.Caddy, caddyJSON); err != nil {
 				return configversion.ConfigVersion{}, err
@@ -202,7 +218,17 @@ func (service *ConfigService) Rollback(ctx context.Context, id uint) (configvers
 	if err := service.DB.WithContext(ctx).First(&target, id).Error; err != nil {
 		return configversion.ConfigVersion{}, err
 	}
-	protectedJSON, protectErr := caddygen.EnsureManagementEntry([]byte(target.CaddyJSON))
+	raw, err := openProxyConfig(target.CaddyJSON)
+	if err != nil {
+		return configversion.ConfigVersion{}, err
+	}
+	protectedJSON, protectErr := caddygen.EnsureManagementEntry(raw)
+	if protectErr == nil {
+		protectErr = refreshAllowLists(ctx, service.DB, protectedJSON, true)
+	}
+	if protectErr == nil && service.Caddy != nil && requiredTransport(raw) != (TransportModules{}) {
+		protectErr = service.Caddy.ValidateConfig(ctx, protectedJSON)
+	}
 	if protectErr == nil {
 		if err := prepareDNSForConfig(service.Caddy, protectedJSON); err != nil {
 			return configversion.ConfigVersion{}, err
@@ -219,7 +245,7 @@ func (service *ConfigService) Rollback(ctx context.Context, id uint) (configvers
 		return version, err
 	}
 	if protectErr != nil {
-		return service.failAttempt(ctx, version, fmt.Errorf("修复历史配置管理入口失败: %w", protectErr))
+		return service.failAttempt(ctx, version, fmt.Errorf("历史配置校验失败: %w", protectErr))
 	}
 	if service.Caddy == nil {
 		return service.failAttempt(ctx, version, errors.New("Caddy Admin API Client 未配置"))
@@ -262,6 +288,12 @@ func (service *ConfigService) createAttempt(ctx context.Context, reason string, 
 		Caddyfile:      string(caddyfile),
 		Status:         ConfigStatusDraft,
 	}
+	if requiredTransport(caddyJSON).Forward {
+		version.CaddyJSON, err = sealProxyConfig(caddyJSON)
+		if err != nil {
+			return version, err
+		}
+	}
 	if err := service.DB.WithContext(ctx).Create(&version).Error; err != nil {
 		return version, fmt.Errorf("保存配置版本失败: %w", err)
 	}
@@ -272,7 +304,7 @@ func (service *ConfigService) generateResolvedConfig(ctx context.Context, sites 
 	if err := service.resolveDependencies(ctx, sites); err != nil {
 		return nil, err
 	}
-	return caddygen.Generate(sites)
+	return service.generateTransport(ctx, sites)
 }
 
 func (service *ConfigService) resolveDependencies(ctx context.Context, sites []proxysite.ProxySite) error {

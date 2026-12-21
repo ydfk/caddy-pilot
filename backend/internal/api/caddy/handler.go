@@ -38,6 +38,7 @@ func Version(ctx context.Context, _ *struct{}) (*VersionOutput, error) {
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
 	return &VersionOutput{Body: VersionResponse{
+		Modules:         service.CurrentTransportModules(),
 		CurrentVersion:  info.CurrentVersion,
 		LatestVersion:   info.LatestVersion,
 		UpdateAvailable: info.UpdateAvailable,
@@ -173,7 +174,7 @@ func Preview(ctx context.Context, _ *struct{}) (*JSONOutput, error) {
 	if err != nil {
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
-	return &JSONOutput{Body: JSONResponse{CaddyJSON: payload}}, nil
+	return &JSONOutput{Body: JSONResponse{CaddyJSON: service.PublicCaddyConfig(payload)}}, nil
 }
 
 func PreviewCaddyfile(ctx context.Context, _ *struct{}) (*CaddyfileOutput, error) {
@@ -226,5 +227,5 @@ func CurrentConfig(ctx context.Context, _ *struct{}) (*JSONOutput, error) {
 	if err != nil {
 		return nil, huma.Error502BadGateway(err.Error())
 	}
-	return &JSONOutput{Body: JSONResponse{CaddyJSON: payload}}, nil
+	return &JSONOutput{Body: JSONResponse{CaddyJSON: service.PublicCaddyConfig(payload)}}, nil
 }

@@ -5,6 +5,8 @@ import {
   Gauge,
   Fingerprint,
   KeyRound,
+  Network,
+  Globe,
   Route,
   ScrollText,
   ServerCog,
@@ -16,6 +18,8 @@ export type NavigationItem = { title: string; url: string; icon: LucideIcon };
 export const primaryNavigation: NavigationItem[] = [
   { title: "仪表盘", url: "/dashboard", icon: Gauge },
   { title: "代理站点", url: "/proxy-sites", icon: Route },
+  { title: "四层代理", url: "/layer4", icon: Network },
+  { title: "正向代理", url: "/forward-proxy", icon: Globe },
   { title: "Caddy", url: "/caddy", icon: ServerCog },
 ];
 

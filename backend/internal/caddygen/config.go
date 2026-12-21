@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 
@@ -12,10 +13,20 @@ import (
 )
 
 func Generate(sites []proxysite.ProxySite) ([]byte, error) {
+	return GenerateWithTransport(sites, nil, "")
+}
+
+func GenerateWithTransport(sites []proxysite.ProxySite, rules []TransportRule, directory string) ([]byte, error) {
+	if err := ValidateTransport(rules); err != nil {
+		return nil, err
+	}
+	if err := validateSiteOverlap(sites, rules); err != nil {
+		return nil, err
+	}
 	httpRoutes := make([]map[string]any, 0)
 	httpsRoutes := make([]map[string]any, 0)
 	loggedDomains := make(map[string]struct{})
-	wildcardSubjects := make(map[string]struct{})
+	managedSubjects := make(map[string]struct{})
 	tlsPolicies := newTLSPolicyAccumulator()
 	var manualTLS customTLS
 	for index, site := range sites {
@@ -80,7 +91,7 @@ func Generate(sites []proxysite.ProxySite) ([]byte, error) {
 				}
 				if site.CertificateType == "wildcard" {
 					for _, subject := range policy["subjects"].([]string) {
-						wildcardSubjects[subject] = struct{}{}
+						managedSubjects[subject] = struct{}{}
 					}
 				}
 			}
@@ -91,13 +102,73 @@ func Generate(sites []proxysite.ProxySite) ([]byte, error) {
 	if len(httpRoutes) > 0 {
 		servers["proxy-http"] = siteServer(":80", httpRoutes, loggedDomains)
 	}
-	if len(httpsRoutes) > 0 {
-		httpsServer := siteServer(":443", httpsRoutes, loggedDomains)
-		httpsServer["tls_connection_policies"] = append(manualTLS.policies, map[string]any{})
+	webPolicies := slices.Clone(manualTLS.policies)
+	var sharedRoutes, wrappers, sharedPolicies []map[string]any
+	apps := map[string]any{"http": map[string]any{"servers": servers}}
+	layers := map[string]any{}
+	var excludedLogs []string
+	groups := map[string][]map[string]any{}
+	for _, rule := range rules {
+		if !rule.Enabled {
+			continue
+		}
+		policy, err := rule.connectionPolicy(&manualTLS, tlsPolicies, managedSubjects)
+		if err != nil {
+			return nil, fmt.Errorf("生成代理 %q 的 TLS 策略失败: %w", rule.Name, err)
+		}
+		if rule.Protocol == "forward" {
+			excludedLogs = append(excludedLogs, "http.handlers.forward_proxy")
+			if !rule.Forward.Registry {
+				servers["forward-"+rule.ID] = rule.forwardServer(policy)
+				continue
+			}
+			routes := rule.registryRoutes()
+			if rule.Listen == ":443" {
+				sharedRoutes = append(sharedRoutes, routes...)
+				sharedPolicies = append(sharedPolicies, policy)
+			} else {
+				servers["forward-"+rule.ID] = map[string]any{"listen": []string{rule.Listen}, "protocols": []string{"h1", "h2"}, "automatic_https": map[string]bool{"disable": true}, "tls_connection_policies": []map[string]any{policy}, "routes": append(routes, denyConnect(map[string]any{}))}
+			}
+			continue
+		}
+		excludedLogs = append(excludedLogs, "layer4.matchers.remote_ip_list")
+		if rule.Listen == ":443" {
+			route := rule.layerRoute(directory, policy)
+			// TLS-ALPN-01 挑战交回 HTTPS 监听，由 Caddy 选择验证证书。
+			skipChallenge := []map[string]any{{"tls": map[string]any{"alpn": []string{"acme-tls/1"}}}}
+			route["match"].([]map[string]any)[0]["not"] = skipChallenge
+			wrappers = append(wrappers, route)
+			if len(rule.Sources) > 0 {
+				wrappers = append(wrappers, map[string]any{"match": []map[string]any{{"tls": map[string]any{"sni": rule.Domains}, "not": skipChallenge}}, "handle": []map[string]any{{"handler": "close"}}})
+			}
+			continue
+		}
+		listen := rule.Protocol + "/" + rule.Listen
+		groups[listen] = append(groups[listen], rule.layerRoute(directory, policy))
+	}
+	if len(sharedRoutes) > 0 {
+		sharedRoutes = append(sharedRoutes, denyConnect(map[string]any{"method": []string{"CONNECT"}}))
+	}
+	if len(httpsRoutes)+len(sharedRoutes)+len(wrappers) > 0 {
+		httpsServer := siteServer(":443", append(sharedRoutes, httpsRoutes...), loggedDomains)
+		if len(httpsRoutes) == 0 {
+			httpsServer["protocols"] = []string{"h1", "h2"}
+		}
+		httpsServer["tls_connection_policies"] = append(append(sharedPolicies, webPolicies...), map[string]any{})
+		if len(wrappers) > 0 {
+			httpsServer["listener_wrappers"] = []map[string]any{{"wrapper": "layer4", "routes": wrappers}, {"wrapper": "tls"}}
+		}
 		servers["proxy-https"] = httpsServer
 	}
-	apps := map[string]any{"http": map[string]any{"servers": servers}}
-	if policies := tlsPolicies.Values(); len(policies) > 0 || len(manualTLS.files) > 0 {
+	slices.Sort(excludedLogs)
+	excludedLogs = slices.Compact(excludedLogs)
+	for listen, routes := range groups {
+		layers[listen] = map[string]any{"listen": []string{listen}, "routes": routes}
+	}
+	if len(layers) > 0 {
+		apps["layer4"] = map[string]any{"servers": layers}
+	}
+	if policies := tlsPolicies.Values(); len(policies) > 0 || len(manualTLS.files) > 0 || len(managedSubjects) > 0 {
 		tlsApp := map[string]any{}
 		if len(policies) > 0 {
 			tlsApp["automation"] = map[string]any{"policies": policies}
@@ -106,9 +177,9 @@ func Generate(sites []proxysite.ProxySite) ([]byte, error) {
 		if len(manualTLS.files) > 0 {
 			certificates["load_files"] = manualTLS.files
 		}
-		if len(wildcardSubjects) > 0 {
-			subjects := make([]string, 0, len(wildcardSubjects))
-			for subject := range wildcardSubjects {
+		if len(managedSubjects) > 0 {
+			subjects := make([]string, 0, len(managedSubjects))
+			for subject := range managedSubjects {
 				subjects = append(subjects, subject)
 			}
 			sort.Strings(subjects)
@@ -123,8 +194,14 @@ func Generate(sites []proxysite.ProxySite) ([]byte, error) {
 		"admin": localAdminConfig(),
 		"apps":  apps,
 	}
-	if len(loggedDomains) > 0 {
-		config["logging"] = accessLoggingConfig()
+	if len(loggedDomains) > 0 || len(excludedLogs) > 0 {
+		logging := accessLoggingConfig(len(loggedDomains) > 0, excludedLogs)
+		if len(excludedLogs) > 0 {
+			for _, item := range logging["logs"].(map[string]any) {
+				item.(map[string]any)["encoder"] = transportLogEncoder()
+			}
+		}
+		config["logging"] = logging
 	}
 	return json.MarshalIndent(config, "", "  ")
 }
@@ -187,9 +264,12 @@ func siteServer(listen string, routes []map[string]any, loggedDomains map[string
 	return server
 }
 
-func accessLoggingConfig() map[string]any {
+func accessLoggingConfig(sites bool, excluded []string) map[string]any {
+	if !sites {
+		return map[string]any{"logs": map[string]any{"default": map[string]any{"exclude": excluded}}}
+	}
 	return map[string]any{"logs": map[string]any{
-		"default": map[string]any{"exclude": []string{"http.log.access.sites"}},
+		"default": map[string]any{"exclude": append(excluded, "http.log.access.sites")},
 		"sites": map[string]any{
 			"include": []string{"http.log.access.sites"},
 			"encoder": map[string]any{"format": "json"},
@@ -199,6 +279,18 @@ func accessLoggingConfig() map[string]any {
 			},
 		},
 	}}
+}
+
+// 在写入日志之前移除凭据、查询参数和连接两端的内部地址。
+func transportLogEncoder() map[string]any {
+	fields := map[string]any{}
+	for _, key := range []string{"request>headers", "resp_headers", "request>remote_ip", "request>client_ip", "remote_addr", "local_addr", "upstream", "dial", "address", "headers"} {
+		fields[key] = map[string]string{"filter": "delete"}
+	}
+	for _, key := range []string{"request>uri", "uri"} {
+		fields[key] = map[string]string{"filter": "regexp", "regexp": "[?].*$", "value": ""}
+	}
+	return map[string]any{"format": "filter", "wrap": map[string]string{"format": "json"}, "fields": fields}
 }
 
 func accessLogFilename() string {

@@ -13,6 +13,7 @@ import (
 	"go-fiber-starter/internal/api/logs"
 	"go-fiber-starter/internal/api/proxysite"
 	"go-fiber-starter/internal/api/systeminfo"
+	"go-fiber-starter/internal/caddygen"
 	"go-fiber-starter/internal/service"
 	"go-fiber-starter/pkg/logger"
 	buildversion "go-fiber-starter/pkg/version"
@@ -38,6 +39,12 @@ func newApp() *fiber.App {
 		return fasthttp.RequestConfig{MaxRequestBodySize: fiber.DefaultBodyLimit}
 	}
 	app.Use(recover.New())
+	app.Get(caddygen.SourceCheckPath+":key", func(ctx fiber.Ctx) error {
+		if !ctx.RequestCtx().RemoteIP().IsLoopback() || !service.AllowTransportPeer(ctx.Params("key"), ctx.Get("X-Pilot-Peer")) {
+			return ctx.SendStatus(403)
+		}
+		return ctx.SendStatus(204)
+	})
 	app.Use(cors.New())
 	app.Use(fiberLogger.New(fiberLogger.Config{
 		Format: "${ip} ${status} ${latency} ${method} ${path}\n",

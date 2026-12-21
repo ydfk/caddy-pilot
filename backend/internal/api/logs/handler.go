@@ -122,6 +122,9 @@ func sanitizeLogFields(fields map[string]any) map[string]any {
 		if sensitiveLogKey(key) {
 			continue
 		}
+		if text, ok := value.(string); ok && (key == "uri" || key == "url" || key == "referer") {
+			value, _, _ = strings.Cut(text, "?")
+		}
 		sanitized[key] = sanitizeLogValue(value)
 	}
 	return sanitized
@@ -144,7 +147,7 @@ func sanitizeLogValue(value any) any {
 
 func sensitiveLogKey(key string) bool {
 	normalized := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(key, "_", ""), "-", ""))
-	for _, fragment := range []string{"accesskey", "secret", "securitytoken", "apitoken", "signature", "authorization", "authheader"} {
+	for _, fragment := range []string{"accesskey", "secret", "securitytoken", "apitoken", "signature", "authorization", "authheader", "authcredentials", "proberesistance", "cookie", "password", "proxyauth", "xpilotpeer", "querystring"} {
 		if strings.Contains(normalized, fragment) {
 			return true
 		}

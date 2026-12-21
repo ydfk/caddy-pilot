@@ -8,6 +8,7 @@ import (
 
 	model "go-fiber-starter/internal/model/certificate"
 	"go-fiber-starter/internal/model/proxysite"
+	"go-fiber-starter/internal/model/systemsetting"
 	"go-fiber-starter/pkg/db"
 
 	"gorm.io/driver/sqlite"
@@ -19,7 +20,7 @@ func TestCreateDisabledProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := database.AutoMigrate(&model.CertificateProfile{}, &proxysite.ProxySite{}); err != nil {
+	if err := database.AutoMigrate(&model.CertificateProfile{}, &proxysite.ProxySite{}, &systemsetting.Setting{}); err != nil {
 		t.Fatal(err)
 	}
 	previous := db.DB

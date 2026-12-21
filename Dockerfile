@@ -29,7 +29,16 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     xcaddy build \
       --with github.com/caddy-dns/alidns=/src/caddy-modules/alidns \
-      --with github.com/caddy-dns/cloudflare@v0.2.4
+      --with github.com/caddy-dns/cloudflare@v0.2.4 \
+      --with github.com/mholt/caddy-l4@v0.1.3 \
+      --with github.com/caddyserver/forwardproxy@v0.0.0-20260321230143-0aab84dad4fc
+RUN set -eu; modules="$(/usr/bin/caddy list-modules)"; \
+    for module in dns.providers.alidns dns.providers.cloudflare http.handlers.forward_proxy \
+      http.matchers.expression layer4 caddy.listeners.layer4 layer4.handlers.close \
+      layer4.handlers.proxy layer4.handlers.tls layer4.matchers.tls layer4.matchers.not \
+      layer4.matchers.remote_ip layer4.matchers.remote_ip_list tls.handshake_match.alpn; do \
+      printf '%s\n' "$modules" | grep -Fxq "$module" || { echo "Missing Caddy module: $module" >&2; exit 1; }; \
+    done
 
 FROM caddy:${CADDY_VERSION}-alpine
 RUN apk add --no-cache ca-certificates tzdata \

@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -41,7 +42,66 @@ func (client *CaddyClient) ValidateConfig(ctx context.Context, payload []byte) e
 }
 
 func (manager *CaddyManager) ValidateConfig(ctx context.Context, payload []byte) error {
-	return manager.Admin.ValidateConfig(ctx, payload)
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	if err := manager.Runtime.Modules.check(payload); err != nil {
+		return err
+	}
+	if err := ValidateCaddyJSON(payload); err != nil {
+		return err
+	}
+	return validateWithBinary(ctx, manager.Runtime.BinaryPath, payload)
+}
+
+func requiredTransport(payload []byte) TransportModules {
+	var need TransportModules
+	if !bytes.Contains(payload, []byte(`"layer4"`)) && !bytes.Contains(payload, []byte("forward_proxy")) {
+		return need
+	}
+	var root struct {
+		Apps struct {
+			Layer4 json.RawMessage `json:"layer4"`
+			HTTP   struct {
+				Servers map[string]json.RawMessage `json:"servers"`
+			} `json:"http"`
+		} `json:"apps"`
+	}
+	if json.Unmarshal(payload, &root) != nil {
+		return need
+	}
+	need.Layer4 = len(root.Apps.Layer4) > 0
+	need.DDNS = bytes.Contains(payload, []byte(`"remote_ip_list"`))
+	for _, server := range root.Apps.HTTP.Servers {
+		if bytes.Contains(server, []byte(`"layer4"`)) && bytes.Contains(server, []byte(`"listener_wrappers"`)) {
+			need.Layer4 = true
+			need.Listener = true
+		}
+		if bytes.Contains(server, []byte(`"forward_proxy"`)) {
+			need.Forward = true
+			need.Expression = need.Expression || bytes.Contains(server, []byte(`"expression"`))
+		}
+	}
+	return need
+}
+
+func (modules TransportModules) check(payload []byte) error {
+	need := requiredTransport(payload)
+	if !modules.Layer4 && need.Layer4 {
+		return fmt.Errorf("请先安装包含 caddy-l4 的 Caddy")
+	}
+	if need.Listener && !modules.Listener {
+		return fmt.Errorf("共享 443 需要带 layer4 监听包装器、ALPN 和 close 的 Caddy")
+	}
+	if need.Expression && !modules.Expression {
+		return fmt.Errorf("仓库代理需要 Caddy expression 匹配器")
+	}
+	if !modules.DDNS && need.DDNS {
+		return fmt.Errorf("请先安装支持 remote_ip_list 的 caddy-l4")
+	}
+	if !modules.Forward && need.Forward {
+		return fmt.Errorf("请先安装包含 forwardproxy 的 Caddy")
+	}
+	return nil
 }
 
 func NewCaddyClient() *CaddyClient {

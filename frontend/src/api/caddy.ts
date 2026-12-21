@@ -3,6 +3,13 @@ import { apiRequest } from "./client";
 
 export type CaddyStatus = { online: boolean; error_message?: string };
 export type CaddyVersion = {
+  modules?: {
+    listener: boolean;
+    expression: boolean;
+    layer4: boolean;
+    ddns: boolean;
+    forward: boolean;
+  };
   current_version: string;
   latest_version?: string;
   update_available: boolean;

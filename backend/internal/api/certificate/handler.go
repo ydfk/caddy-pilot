@@ -87,6 +87,15 @@ func buildCertificateResponses(ctx context.Context, profiles []model.Certificate
 	if err := db.DB.WithContext(ctx).Find(&sites).Error; err != nil {
 		return nil, err
 	}
+	draft, err := service.LoadTransport(db.DB.WithContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	transport, err := service.TransportCertificateSites(draft.Rules)
+	if err != nil {
+		return nil, err
+	}
+	sites = append(sites, transport...)
 	usage := make(map[string]certificateUsage)
 	for _, site := range sites {
 		if site.CertificateProfileID == nil {
@@ -145,6 +154,15 @@ func Delete(_ context.Context, input *CertificateProfileIDInput) (*struct{}, err
 	var count int64
 	if err := db.DB.Model(&proxysite.ProxySite{}).Where("certificate_profile_id = ?", profile.Id).Count(&count).Error; err != nil {
 		return nil, huma.Error500InternalServerError("检查证书引用失败")
+	}
+	draft, err := service.LoadTransport(db.DB)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("检查代理证书引用失败")
+	}
+	for _, rule := range draft.Rules {
+		if rule.Terminate && rule.Certificate == profile.Id.String() {
+			return nil, huma.Error400BadRequest("证书配置仍被四层或正向代理引用，无法删除")
+		}
 	}
 	if count > 0 {
 		return nil, huma.Error400BadRequest("证书配置仍被代理站点引用，无法删除")

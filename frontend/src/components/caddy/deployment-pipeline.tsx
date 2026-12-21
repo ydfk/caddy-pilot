@@ -66,7 +66,7 @@ export function DeploymentPipeline({
     <CardContent className="border-b pt-5">
       <div className="mb-3 flex items-center gap-2 text-sm font-medium text-amber-700">
         <span className="size-2 rounded-full bg-amber-500" />
-        检测到站点或关联配置修改，请完成校验与发布
+        存在未发布的变更，请校验完整配置
       </div>
       <div className="grid gap-3 md:grid-cols-[1fr_auto_1fr] md:items-center">
         <div className="flex items-center gap-3 rounded-lg border bg-muted/20 p-3">
@@ -111,7 +111,7 @@ export function DeploymentPipeline({
               <AlertDialogHeader>
                 <AlertDialogTitle>发布已校验的配置？</AlertDialogTitle>
                 <AlertDialogDescription>
-                  系统会创建配置版本并加载 JSON 到托管 Caddy，管理入口会受到保护。
+                  本次将一起发布网站、四层代理和正向代理的全部变更，并保留管理入口。请确认没有其他待处理的草稿。
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>

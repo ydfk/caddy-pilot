@@ -19,6 +19,7 @@ import (
 )
 
 type CaddyManager struct {
+	hasDDNS     atomic.Bool
 	dnsStatusMu sync.Mutex
 	dnsStatus   DNSRuntimeStatus
 
@@ -91,6 +92,9 @@ func (manager *CaddyManager) LoadConfig(ctx context.Context, payload []byte) err
 	if err != nil {
 		return fmt.Errorf("保护管理入口失败: %w", err)
 	}
+	if err := manager.Runtime.Modules.check(protected); err != nil {
+		return err
+	}
 	previous, err := manager.Admin.GetConfig(ctx)
 	if err != nil {
 		return fmt.Errorf("发布前读取 Caddy 配置失败: %w", err)
@@ -104,6 +108,7 @@ func (manager *CaddyManager) LoadConfig(ctx context.Context, payload []byte) err
 		}
 		return fmt.Errorf("持久化活动配置失败，已恢复旧配置: %w", err)
 	}
+	manager.hasDDNS.Store(hasDynamicSources(protected))
 	return nil
 }
 
@@ -146,6 +151,8 @@ func (manager *CaddyManager) Update(ctx context.Context, version string, setting
 	if err != nil {
 		return CaddyRuntimeInfo{}, fmt.Errorf("更新前保护管理入口失败: %w", err)
 	}
+	manager.Installer.activeConfig = protectedConfig
+	defer func() { manager.Installer.activeConfig = nil }()
 	nextRuntime, err := manager.Installer.Install(ctx, version)
 	if err != nil {
 		return CaddyRuntimeInfo{}, err
@@ -168,6 +175,8 @@ func (manager *CaddyManager) UpdateUpload(ctx context.Context, uploadPath, filen
 	if err != nil {
 		return CaddyRuntimeInfo{}, fmt.Errorf("更新前保护管理入口失败: %w", err)
 	}
+	manager.Installer.activeConfig = protectedConfig
+	defer func() { manager.Installer.activeConfig = nil }()
 	nextRuntime, err := manager.Installer.InstallUpload(ctx, uploadPath, filename)
 	if err != nil {
 		return CaddyRuntimeInfo{}, err
@@ -177,6 +186,12 @@ func (manager *CaddyManager) UpdateUpload(ctx context.Context, uploadPath, filen
 }
 
 func (manager *CaddyManager) switchRuntimeLocked(ctx context.Context, nextRuntime CaddyRuntimeInfo, protectedConfig []byte) (CaddyRuntimeInfo, error) {
+	if err := nextRuntime.Modules.check(protectedConfig); err != nil {
+		return CaddyRuntimeInfo{}, err
+	}
+	if err := validateWithBinary(ctx, nextRuntime.BinaryPath, protectedConfig); err != nil {
+		return CaddyRuntimeInfo{}, err
+	}
 	previousRuntime := manager.Runtime
 	if err := manager.stopLocked(ctx); err != nil {
 		return CaddyRuntimeInfo{}, err
@@ -189,8 +204,16 @@ func (manager *CaddyManager) switchRuntimeLocked(ctx context.Context, nextRuntim
 		}
 		return CaddyRuntimeInfo{}, fmt.Errorf("启动新 Caddy 失败，已恢复旧版本: %w", err)
 	}
-	if err := manager.Installer.Select(nextRuntime.Version); err != nil {
-		return CaddyRuntimeInfo{}, fmt.Errorf("保存 Caddy 当前版本失败: %w", err)
+	if err := manager.Installer.Select(filepath.Base(filepath.Dir(nextRuntime.BinaryPath))); err != nil {
+		restoreContext, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if stopErr := manager.stopLocked(restoreContext); stopErr != nil {
+			return CaddyRuntimeInfo{}, fmt.Errorf("保存版本失败且停止新内核失败: %w", stopErr)
+		}
+		if restoreErr := manager.startLocked(restoreContext, previousRuntime, protectedConfig); restoreErr != nil {
+			return CaddyRuntimeInfo{}, fmt.Errorf("保存版本失败且恢复旧内核失败: %w", restoreErr)
+		}
+		return CaddyRuntimeInfo{}, fmt.Errorf("保存 Caddy 当前版本失败，已恢复旧版本: %w", err)
 	}
 	return nextRuntime, nil
 }
@@ -205,6 +228,9 @@ func (manager *CaddyManager) startLocked(ctx context.Context, runtimeInfo CaddyR
 }
 
 func (manager *CaddyManager) startWithEnvironmentLocked(ctx context.Context, runtimeInfo CaddyRuntimeInfo, payload []byte, environment []string) error {
+	if err := runtimeInfo.Modules.check(payload); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(manager.configPath), 0o755); err != nil {
 		return fmt.Errorf("创建 Caddy 配置目录失败: %w", err)
 	}
@@ -244,6 +270,7 @@ func (manager *CaddyManager) startWithEnvironmentLocked(ctx context.Context, run
 		return err
 	}
 	manager.Runtime = runtimeInfo
+	manager.hasDDNS.Store(hasDynamicSources(payload))
 	process.ready.Store(true)
 	_ = os.Setenv("CADDY_BINARY", runtimeInfo.BinaryPath)
 	return nil
